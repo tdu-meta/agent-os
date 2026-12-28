@@ -1,0 +1,469 @@
+mod auth;
+mod db;
+mod demo;
+mod owned;
+#[cfg(test)]
+mod owned_tests;
+#[cfg(test)]
+mod tests;
+
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        DefaultBodyLimit, Query, Request, State,
+    },
+    http::{header, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Extension, Json, Router,
+};
+use db::{Db, Event, Input, Job};
+use owned::Principal;
+use serde::Deserialize;
+use serde_json::json;
+use std::{net::SocketAddr, process::Stdio, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    sync::watch,
+    time::{sleep, timeout},
+};
+
+#[derive(Clone)]
+struct Host {
+    db: Db,
+    changed: watch::Sender<u64>,
+    work: watch::Sender<()>,
+    port: u16,
+    accounts: Option<Arc<auth::Accounts>>,
+}
+impl Host {
+    fn notify(&self) {
+        self.changed.send_modify(|v| *v = v.wrapping_add(1));
+    }
+}
+
+async fn child(host: &Host, job: Job, subject: Subject) -> std::io::Result<Result<String, String>> {
+    // Workers receive their own job via stdin. Do not inherit Host secrets.
+    let mut command = Command::new(std::env::current_exe()?);
+    command.env_clear();
+    if let Some(ms) = std::env::var("DEMO_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        command.env("DEMO_MS", ms.to_string());
+    }
+    let mut proc = command
+        .arg("--worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = proc.stdin.take().unwrap();
+    stdin.write_all(job.input.as_bytes()).await?;
+    drop(stdin);
+    let mut out = BufReader::new(proc.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).await?;
+    if line.trim() == "progress" {
+        let id = job.id;
+        if let Err(e) = host
+            .db
+            .call(move |c| match subject.0 {
+                Some(uid) => db::progress_for(c, &uid, id),
+                None => db::progress(c, id),
+            })
+            .await
+        {
+            eprintln!("progress: {e}")
+        }
+        host.notify();
+    }
+    let mut result = String::new();
+    out.read_to_string(&mut result).await?;
+    let status = proc.wait().await?;
+    Ok(if status.success() && !result.trim().is_empty() {
+        Ok(result.trim().to_owned())
+    } else if status.code() == Some(2) {
+        Err(result.trim().to_owned())
+    } else {
+        Err("Worker 进程异常退出。".into())
+    })
+}
+
+async fn worker_loop(host: Host, subject: Subject) {
+    let mut wake = host.work.subscribe();
+    loop {
+        let owner = subject.clone();
+        let job = match host
+            .db
+            .call(move |c| match owner.0 {
+                Some(uid) => db::claim_for(c, &uid),
+                None => db::claim(c),
+            })
+            .await
+        {
+            Ok(Some(j)) => j,
+            Ok(None) => {
+                let _ = timeout(Duration::from_secs(3), wake.changed()).await;
+                continue;
+            }
+            Err(e) => {
+                eprintln!("claim: {e}");
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        };
+        let id = job.id;
+        host.notify();
+        let result =
+            match timeout(Duration::from_secs(40), child(&host, job, subject.clone())).await {
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => Err(format!("Worker 读写失败。{e}")),
+                Err(_) => Err("Worker 超时，已停止该进程。".into()),
+            };
+        loop {
+            let r = result.clone();
+            let owner = subject.clone();
+            match host
+                .db
+                .call(move |c| match owner.0 {
+                    Some(uid) => db::finish_for(c, &uid, id, r),
+                    None => db::finish(c, id, r),
+                })
+                .await
+            {
+                Ok(_) => {
+                    host.notify();
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("commit: {e}");
+                    sleep(Duration::from_secs(1)).await
+                }
+            }
+        }
+    }
+}
+
+async fn speaker_loop(host: Host, subject: Subject) {
+    let mut changes = host.changed.subscribe();
+    loop {
+        let owner = subject.clone();
+        let next=host.db.call(move |c|{
+            if let Some(uid)=owner.0 {return db::speaker_for(c,&uid);}
+            let n=db::flush(c)?;
+            let at:Option<i64>=c.query_row("SELECT min(ready) FROM replies r WHERE NOT EXISTS(SELECT 1 FROM replies p WHERE p.session=r.session AND p.n<r.n)",[],|row|row.get(0))?;
+            Ok((n,at))
+        }).await;
+        let wait = match next {
+            Ok((n, at)) => {
+                if n > 0 {
+                    host.notify()
+                }
+                at.map(|t| Duration::from_millis((t - db::now()).clamp(1, 30000) as u64))
+                    .unwrap_or(Duration::from_secs(30))
+            }
+            Err(e) => {
+                eprintln!("delivery: {e}");
+                Duration::from_secs(1)
+            }
+        };
+        let _ = timeout(wait, changes.changed()).await;
+    }
+}
+
+type Failure = (StatusCode, &'static str);
+fn storage_error(err: rusqlite::Error) -> Failure {
+    eprintln!("storage: {err}");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "存储暂时不可用，请用相同 request_id 重试。",
+    )
+}
+// Only local_only can put a request identity into extensions. None is
+// reserved for the original single-user listener, on a separate database.
+#[derive(Clone)]
+struct Subject(Option<String>);
+impl Subject {
+    fn events(
+        &self,
+        c: &rusqlite::Connection,
+        name: &str,
+        after: i64,
+    ) -> rusqlite::Result<Vec<Event>> {
+        match &self.0 {
+            Some(uid) => Principal::from_verified(c, uid)?.events(c, name, after),
+            None => db::events(c, name, after),
+        }
+    }
+}
+async fn me(
+    State(host): State<Host>,
+    Extension(actor): Extension<Subject>,
+) -> Result<impl IntoResponse, Failure> {
+    let uid = actor.0.ok_or((StatusCode::NOT_FOUND, "未启用多用户模式"))?;
+    host.db
+        .call(move |c| {
+            let admin = Principal::from_verified(c, &uid)?.is_admin();
+            Ok(Json(
+                json!({"user_id":uid,"role":if admin {"admin"} else {"user"}}),
+            ))
+        })
+        .await
+        .map_err(storage_error)
+}
+async fn list_users(
+    State(host): State<Host>,
+    Extension(actor): Extension<Subject>,
+) -> Result<impl IntoResponse, Failure> {
+    let uid = actor.0.ok_or((StatusCode::NOT_FOUND, "未启用多用户模式"))?;
+    host.db
+        .call(move |c| {
+            if !Principal::from_verified(c, &uid)?.is_admin() {
+                return Ok(None);
+            }
+            let mut query = c.prepare("SELECT user_id,role FROM users ORDER BY user_id")?;
+            let rows = query.query_map([], |r| {
+                Ok(json!({"user_id":r.get::<_,String>(0)?,"role":r.get::<_,String>(1)?}))
+            })?;
+            Ok(Some(Json(rows.collect::<rusqlite::Result<Vec<_>>>()?)))
+        })
+        .await
+        .map_err(storage_error)?
+        .ok_or((StatusCode::FORBIDDEN, "仅限管理员"))
+}
+async fn send(
+    State(host): State<Host>,
+    Extension(actor): Extension<Subject>,
+    Json(input): Json<Input>,
+) -> Result<impl IntoResponse, Failure> {
+    if !input.valid() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "请检查会话、消息、发送类型和 request_id。",
+        ));
+    }
+    let receipt = host
+        .db
+        .call(move |c| match actor.0 {
+            Some(uid) => Principal::from_verified(c, &uid)?.submit(c, input),
+            None => db::submit(c, input),
+        })
+        .await
+        .map_err(storage_error)?
+        .ok_or((StatusCode::CONFLICT, "该 request_id 已用于不同内容。"))?;
+    host.notify();
+    host.work.send_replace(());
+    Ok((StatusCode::ACCEPTED, Json(receipt)))
+}
+async fn sessions(
+    State(host): State<Host>,
+    Extension(actor): Extension<Subject>,
+) -> Result<Json<Vec<String>>, Failure> {
+    Ok(Json(
+        host.db
+            .call(move |c| match actor.0 {
+                Some(uid) => Principal::from_verified(c, &uid)?.sessions(c),
+                None => db::sessions(c),
+            })
+            .await
+            .map_err(storage_error)?,
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    session: String,
+    #[serde(default)]
+    after: i64,
+}
+impl Cursor {
+    fn check(&self) -> Result<(), Failure> {
+        if db::valid_name(&self.session) && self.after >= 0 {
+            Ok(())
+        } else {
+            Err((StatusCode::BAD_REQUEST, "会话名或事件游标无效。"))
+        }
+    }
+}
+async fn history(
+    State(host): State<Host>,
+    Extension(actor): Extension<Subject>,
+    Query(q): Query<Cursor>,
+) -> Result<Json<Vec<Event>>, Failure> {
+    q.check()?;
+    Ok(Json(
+        host.db
+            .call(move |c| actor.events(c, &q.session, q.after))
+            .await
+            .map_err(storage_error)?,
+    ))
+}
+async fn websocket(
+    State(h): State<Host>,
+    Extension(actor): Extension<Subject>,
+    Query(q): Query<Cursor>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, Failure> {
+    q.check()?;
+    Ok(upgrade
+        .max_message_size(4096)
+        .on_upgrade(move |socket| stream(h, actor, q, socket)))
+}
+async fn stream(host: Host, actor: Subject, mut q: Cursor, mut ws: WebSocket) {
+    // Subscribe before reading, so a concurrent commit cannot fall between replay and live delivery.
+    let mut changes = host.changed.subscribe();
+    loop {
+        let session = q.session.clone();
+        let after = q.after;
+        let owner = actor.clone();
+        let Ok(batch) = host
+            .db
+            .call(move |c| owner.events(c, &session, after))
+            .await
+        else {
+            return;
+        };
+        if !batch.is_empty() {
+            for row in batch {
+                q.after = row.seq;
+                let Ok(body) = serde_json::to_string(&row) else {
+                    return;
+                };
+                if !matches!(
+                    timeout(Duration::from_secs(5), ws.send(Message::Text(body.into()))).await,
+                    Ok(Ok(()))
+                ) {
+                    return;
+                }
+            }
+            continue;
+        }
+        tokio::select! {
+            r=changes.changed()=>if r.is_err(){return},
+            msg=ws.recv()=>match msg{
+                Some(Ok(Message::Close(_)))|None|Some(Err(_))=>return,
+                _=>()
+            },
+            _=sleep(Duration::from_secs(20))=>if ws.send(Message::Ping(vec![].into())).await.is_err(){return}
+        }
+    }
+}
+async fn local_only(State(host): State<Host>, mut req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    let authority = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
+    let valid = authority == format!("127.0.0.1:{}", host.port)
+        || authority == format!("localhost:{}", host.port);
+    if !valid
+        || headers
+            .get(header::ORIGIN)
+            .is_some_and(|origin| origin.to_str().ok() != Some(&format!("http://{authority}")))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let subject = match &host.accounts {
+        Some(accounts) => match accounts.authenticate(headers) {
+            Some(uid) => Subject(Some(uid)),
+            None => return StatusCode::UNAUTHORIZED.into_response(),
+        },
+        None => Subject(None),
+    };
+    req.extensions_mut().insert(subject);
+    let mut response = next.run(req).await;
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
+        .headers_mut()
+        .insert(header::X_FRAME_OPTIONS, "DENY".parse().unwrap());
+    response
+}
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let port = std::env::var("PORT")
+        .unwrap_or("8787".into())
+        .parse::<u16>()?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let port = listener.local_addr()?.port();
+    let accounts = auth::Accounts::load()?.map(Arc::new);
+    let path = match accounts {
+        Some(_) => std::env::var("AGENT_OS_DB")
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .ok_or("多用户模式需要独立的 AGENT_OS_DB")?,
+        None => std::env::var("AGENT_OS_DB").unwrap_or("agent-os.db".into()),
+    };
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(format!("{path}.lock"))?;
+    lock.try_lock()
+        .map_err(|_| "已有 Host 正在使用这个数据库")?;
+    let (db, subjects) = match &accounts {
+        Some(a) => {
+            let users = a.users();
+            let db = Db::open_owned(&path, &users)?;
+            (
+                db,
+                users
+                    .into_iter()
+                    .map(|(uid, _)| Subject(Some(uid)))
+                    .collect::<Vec<_>>(),
+            )
+        }
+        None => (Db::open(&path)?, vec![Subject(None)]),
+    };
+    let host = Host {
+        db,
+        changed: watch::channel(0).0,
+        work: watch::channel(()).0,
+        accounts,
+        port,
+    };
+    for subject in subjects {
+        tokio::spawn(worker_loop(host.clone(), subject.clone()));
+        tokio::spawn(speaker_loop(host.clone(), subject));
+    }
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async { Html(include_str!("../web/index.html")) }),
+        )
+        .route(
+            "/api/health",
+            get(|| async { Json(json!({"ok":true,"model":false,"worker":"local-demo"})) }),
+        )
+        .route("/api/me", get(me))
+        .route("/api/admin/users", get(list_users))
+        .route("/api/sessions", get(sessions))
+        .route("/api/messages", post(send))
+        .route("/api/events", get(history))
+        .route("/ws", get(websocket))
+        .layer(DefaultBodyLimit::max(65536))
+        .layer(middleware::from_fn_with_state(host.clone(), local_only))
+        .with_state(host);
+    println!("Agent OS · http://127.0.0.1:{port} · {path}");
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--worker") {
+        if let Err(e) = demo::worker() {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                return Err(e.into());
+            }
+        }
+        return Ok(());
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(serve())
+}

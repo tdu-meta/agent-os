@@ -1,0 +1,5 @@
+/target
+*.db
+*.db-*
+*.db.lock
+.DS_Store

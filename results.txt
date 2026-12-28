@@ -1,0 +1,309 @@
+rustc 1.90.0 (1159e78c4 2025-09-14)
+   Compiling agent-os-runtime v0.1.0 (runtime/Agent-OS-Runtime)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.64s
+     Running unittests src/main.rs (target/debug/deps/agent_os_runtime-c361205e7d736bee)
+
+running 21 tests
+test auth::tests::binds_tokens_to_registered_users_only ... ok
+test auth::tests::malformed_accounts_do_not_downgrade_or_echo_input ... ok
+test auth::tests::rejects_missing_unknown_malformed_or_repeated_authorization ... ok
+test demo::explicit_only ... ok
+test owned_tests::only_registered_principals_have_roles ... ok
+test owned_tests::admin_cannot_read_by_another_users_internal_storage_key ... ok
+test owned_tests::request_body_cannot_select_another_owner_or_role ... ok
+test owned_tests::scoped_submit_skips_legacy_and_other_users_ready_replies ... ok
+test owned_tests::interleaved_worker_results_are_replayed_only_to_their_owner ... ok
+test tests::busy_speaker_is_local_to_one_session ... ok
+test owned_tests::retries_are_local_to_the_verified_subject_and_session ... ok
+test tests::cursor_replay_and_failure ... ok
+test tests::background_allows_fast_answer_and_only_one_return ... ok
+test tests::validation_is_bounded ... ok
+test owned_tests::wrong_owner_fails_before_duplicate_receipt_is_returned ... ok
+test tests::unknown_question_waits_without_blocking_others ... ok
+test db::db_queue_tests::workers_can_only_update_their_own_running_dispatch ... ok
+test tests::duplicate_is_idempotent_conflict_is_rejected ... ok
+test db::db_queue_tests::speaker_and_finish_skip_other_users_due_replies ... ok
+test db::db_queue_tests::reopen_requires_matching_accounts_before_recovery_and_refuses_legacy ... ok
+test owned_tests::replay_filters_owner_before_applying_cursor_and_page_limit ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/multiuser.rs (target/debug/deps/multiuser-beaed7a343879096)
+
+running 4 tests
+test admin_role_does_not_grant_read_access_to_another_users_session ... ok
+test offline_authentication_roles_and_forged_identity ... ok
+test three_users_have_distinct_inboxes_and_only_one_admin ... ok
+test overlapping_same_session_dispatch_live_and_replay ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/runtime.rs (target/debug/deps/runtime-ea9db4a020471db7)
+
+running 4 tests
+test local_host_entry_and_health ... ok
+test no_model_and_explicit_failure ... ok
+test dispatch_chat_reconnect ... ok
+test restart_running_and_queued ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.83s
+
+.....
+----------------------------------------------------------------------
+Ran 5 tests in 0.000s
+
+OK
+test_admin_quota (__main__.Ownership.test_admin_quota) ... ok
+test_bound_to_verified_identity (__main__.Ownership.test_bound_to_verified_identity) ... ok
+test_database_enforces_owner_pair (__main__.Ownership.test_database_enforces_owner_pair) ... ok
+test_private_in_both_directions (__main__.Ownership.test_private_in_both_directions) ... ok
+test_untrusted_identity (__main__.Ownership.test_untrusted_identity) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 0.002s
+
+OK
+test_callback_and_task_routes_are_consistent (__main__.OwnershipMigration.test_callback_and_task_routes_are_consistent) ... ok
+test_existing_data_retained_and_hidden_including_admin (__main__.OwnershipMigration.test_existing_data_retained_and_hidden_including_admin) ... ok
+test_preexisting_misrouted_event_rolls_back (__main__.OwnershipMigration.test_preexisting_misrouted_event_rolls_back) ... ok
+test_preexisting_orphan_rolls_back (__main__.OwnershipMigration.test_preexisting_orphan_rolls_back) ... ok
+test_same_session_and_request_id_scoped_per_user (__main__.OwnershipMigration.test_same_session_and_request_id_scoped_per_user) ... ok
+test_unknown_owner_and_unregistered_task_are_rejected (__main__.OwnershipMigration.test_unknown_owner_and_unregistered_task_are_rejected) ... ok
+test_v01_insert_and_queue_shapes_survive_reapplication (__main__.OwnershipMigration.test_v01_insert_and_queue_shapes_survive_reapplication) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.008s
+
+OK
+test_anonymous_store_guard (__main__.OwnedQueries.test_anonymous_store_guard) ... ok
+test_global_seq_gaps_and_128_row_page_boundary (__main__.OwnedQueries.test_global_seq_gaps_and_128_row_page_boundary) ... ok
+test_name_and_storage_key_are_not_authority (__main__.OwnedQueries.test_name_and_storage_key_are_not_authority) ... ok
+test_only_own_names_in_recent_order (__main__.OwnedQueries.test_only_own_names_in_recent_order) ... ok
+test_registration_bound_to_verified_identity (__main__.OwnedQueries.test_registration_bound_to_verified_identity) ... ok
+test_repeated_mapping_registration_is_a_noop (__main__.OwnedQueries.test_repeated_mapping_registration_is_a_noop) ... ok
+test_storage_key_rechecked_before_retry (__main__.OwnedQueries.test_storage_key_rechecked_before_retry) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.011s
+
+OK
+test_cancelled_job_releases_slot (__main__.IsolationContract.test_cancelled_job_releases_slot) ... ok
+test_file_and_credential_ownership (__main__.IsolationContract.test_file_and_credential_ownership) ... ok
+test_interleaved_progress_and_results (__main__.IsolationContract.test_interleaved_progress_and_results) ... ok
+test_per_user_limit_and_release (__main__.IsolationContract.test_per_user_limit_and_release) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.006s
+
+OK
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.006s
+
+OK
+test_claim_rollback (__main__.Queue.test_claim_rollback) ... ok
+test_fifo_speaker_and_wakeup (__main__.Queue.test_fifo_speaker_and_wakeup) ... ok
+test_recovery_and_claim_scoped_once (__main__.Queue.test_recovery_and_claim_scoped_once) ... ok
+test_unowned_ignored (__main__.Queue.test_unowned_ignored) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.007s
+
+OK
+test_ack_loss_retry_and_duplicate (__main__.Reconnect.test_ack_loss_retry_and_duplicate) ... ok
+test_conflicting_request_rejected (__main__.Reconnect.test_conflicting_request_rejected) ... ok
+test_scope (__main__.Reconnect.test_scope) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.018s
+
+OK
+✔ 重复、过期、跨会话事件不增加游标，允许非连续序号 (15.794476ms)
+✔ 断线从最近进度游标继续，重放只显示一次 (1.211633ms)
+✔ 切换时重置游标，旧连接不串话，恢复原草稿 (1.404502ms)
+✔ 第二个客户端从头回放后与首端一致 (3.692403ms)
+✔ A 提交后丢失回执，B 成功提问不应清除 A 的重试编号 (2.336004ms)
+✔ 切换到 B 后，A 的迟到错误不会出现在 B 的界面 (2.794583ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 108.26423
+M7 static preflight. No end-to-end acceptance implied.
+Schema: events, replies, tasks
+Model GAP db.rs routes ask to demo::answer with waiting_model fallback. Verify provider and resume.
+Memory GAP No memory table. Verify persistent retrieval across clients and sessions.
+Job GAP No scheduled job table. Verify timer firing and automatic callback after restart.
+Users REVIEW Inspect changed implementation and run integration tests.
+PASS local export: two sessions, 270 events, pagination, private file mode, repeat without overwrite
+{
+  "probe": "M1 HTTP event log",
+  "platform": "Linux",
+  "started_utc": "2026-12-28T18:08:41.307211+00:00",
+  "passed": true,
+  "cases": [
+    {
+      "session": "immediate",
+      "hold_ms": 0,
+      "passed": true,
+      "trace": [
+        {
+          "seq": 1,
+          "task": 1,
+          "stage": "submitted",
+          "at": 1798481321451
+        },
+        {
+          "seq": 2,
+          "task": 1,
+          "stage": "registered",
+          "at": 1798481321451
+        },
+        {
+          "seq": 3,
+          "task": 1,
+          "stage": "dispatched",
+          "at": 1798481321451
+        },
+        {
+          "seq": 4,
+          "task": 1,
+          "stage": "ack",
+          "at": 1798481321451
+        },
+        {
+          "seq": 5,
+          "task": 1,
+          "stage": "running",
+          "at": 1798481321451
+        },
+        {
+          "seq": 6,
+          "task": 2,
+          "stage": "submitted",
+          "at": 1798481321452
+        },
+        {
+          "seq": 7,
+          "task": 2,
+          "stage": "answer_queued",
+          "at": 1798481321452
+        },
+        {
+          "seq": 8,
+          "task": 2,
+          "stage": "answer",
+          "at": 1798481321452
+        },
+        {
+          "seq": 12,
+          "task": 1,
+          "stage": "progress",
+          "at": 1798481322353
+        },
+        {
+          "seq": 13,
+          "task": 1,
+          "stage": "returned",
+          "at": 1798481323254
+        },
+        {
+          "seq": 14,
+          "task": 1,
+          "stage": "callback_queued",
+          "at": 1798481323254
+        },
+        {
+          "seq": 15,
+          "task": 1,
+          "stage": "delivered",
+          "at": 1798481323254
+        }
+      ],
+      "observed_answer_ms": 2
+    },
+    {
+      "session": "busy",
+      "hold_ms": 3600,
+      "passed": true,
+      "trace": [
+        {
+          "seq": 16,
+          "task": 4,
+          "stage": "submitted",
+          "at": 1798481323291
+        },
+        {
+          "seq": 17,
+          "task": 4,
+          "stage": "registered",
+          "at": 1798481323291
+        },
+        {
+          "seq": 18,
+          "task": 4,
+          "stage": "dispatched",
+          "at": 1798481323291
+        },
+        {
+          "seq": 19,
+          "task": 4,
+          "stage": "ack",
+          "at": 1798481323291
+        },
+        {
+          "seq": 20,
+          "task": 4,
+          "stage": "running",
+          "at": 1798481323292
+        },
+        {
+          "seq": 21,
+          "task": 5,
+          "stage": "submitted",
+          "at": 1798481323293
+        },
+        {
+          "seq": 22,
+          "task": 5,
+          "stage": "answer_queued",
+          "at": 1798481323293
+        },
+        {
+          "seq": 26,
+          "task": 4,
+          "stage": "progress",
+          "at": 1798481324195
+        },
+        {
+          "seq": 27,
+          "task": 4,
+          "stage": "returned",
+          "at": 1798481325096
+        },
+        {
+          "seq": 28,
+          "task": 4,
+          "stage": "callback_queued",
+          "at": 1798481325096
+        },
+        {
+          "seq": 29,
+          "task": 5,
+          "stage": "answer",
+          "at": 1798481326894
+        },
+        {
+          "seq": 30,
+          "task": 4,
+          "stage": "delivered",
+          "at": 1798481326894
+        }
+      ]
+    }
+  ],
+  "binary_sha256": "afb417a2dae235b1afc89bf5e48dc5d317a46d793cf613186896dea32becee87"
+}

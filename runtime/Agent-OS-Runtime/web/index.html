@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent OS · Local Runtime</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7f7;color:#172828;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+button,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #d6e0df;border-radius:9px;padding:7px 13px}button,select{cursor:pointer;font-size:14px}button:hover{background:#eef8f4;border-color:#68ad96}button:disabled{opacity:.55;cursor:default}button:focus-visible,textarea:focus,select:focus{outline:2px solid #0e9a78;outline-offset:2px}
+header{background:white;border-bottom:1px solid #dde5e4}main,header>div{max-width:1170px;width:93%;margin:auto}
+header>div,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header>div{height:70px;font-size:21px;letter-spacing:-.6px}small,.quiet{font-size:13px;color:#647676}small{letter-spacing:0}
+.end{margin-left:auto}h1{font-size:24px;margin:0;letter-spacing:-.5px}h2{font-size:17px;margin:0}select{padding-right:8px;max-width:55vw}
+main{padding:24px 0}.panel{display:grid;grid-template-columns:1.7fr 1fr;gap:18px;margin-top:18px;min-height:580px;height:calc(100dvh - 184px)}
+section,aside{border-radius:16px;background:white;border:1px solid #dfe8e6;display:flex;flex-flow:column;overflow:hidden;min-width:0}
+.head{padding:16px 20px;border-bottom:1px solid #e4ebea}.head small{display:block}
+#feed,#log{overflow-y:auto;flex:1;padding:20px;scrollbar-width:thin}
+#log{background:#fbfcfc;padding-top:0}
+#empty{text-align:center;padding:8% 15px 0;max-width:415px;margin:auto}#empty strong{display:block;font-size:21px;letter-spacing:-.4px}#empty p{margin:10px auto 18px;line-height:1.8;color:#56706b;font-size:15px}
+.green,.ok{color:#06775b}.green{background:#06775b;color:white;border-color:transparent;font-weight:600}.green:hover{background:#075c49}
+#connection:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:7px}
+article{display:flex;flex-direction:column;margin:0 0 20px;align-items:flex-start}
+article.user{align-items:flex-end}article p{background:#f1f5f5;white-space:pre-wrap;overflow-wrap:anywhere;max-width:92%;margin:5px 0 0;border-radius:4px 14px 14px 14px;padding:11px 15px}
+.user p{background:#ddf5ec;border-radius:14px 4px 14px 14px}
+#log>div{padding:13px 0;border-bottom:1px solid #e4ebea;overflow-wrap:anywhere;font-size:14px}
+#log b{display:inline-block;min-width:65px;font-weight:600;color:#12654f}
+#log small{font:12px monospace;display:block;margin-bottom:4px}
+code{font:13px ui-monospace,monospace;color:#475766}
+#tasks{border-top:1px solid #eaf0ef;padding:9px 18px;color:#34685b;max-height:86px;overflow:auto;background:#f3faf7;font-size:14px}
+#tasks:empty,#err:empty{display:none}
+form{padding:16px 20px;border-top:1px solid #e4ebea}
+textarea{width:100%;resize:vertical;min-height:75px;padding:10px 12px;margin:12px 0 5px;line-height:1.4}
+form button{padding:6px 11px}#err{color:#a33b15;font-size:14px;margin:6px 0}
+label{font-size:14px;display:flex;align-items:center;gap:5px}input{accent-color:#06775b}
+@media(max-width:830px){.panel{display:block;height:auto}section{height:72dvh;min-height:560px}aside{margin-top:14px;height:420px}h1{font-size:20px}.head,form,#feed{padding:13px}header>div{height:58px;font-size:19px}main{padding:14px 0}.desktop{display:none}.row{gap:7px}#empty{padding:12px 3px}#empty p{font-size:14px}main{width:95%}}
+</style>
+<header><div><svg aria-hidden="true" width="31" height="31" viewBox="0 0 36 36"><path d="M18 1 35 10 18 19 1 10Z" fill="#0e9a78"/><path d="m1 18 5-2.7L18 22l12-6.7 5 2.7-17 9Z" fill="#12735d"/><path d="m1 26 5-2.7L18 30l12-6.7 5 2.7-17 9Z" fill="#113f36"/></svg><b>Agent OS</b><small class="desktop">Local Runtime · 0.1</small><small id="connection" class="end">连接中</small></div></header>
+<main>
+<div class="row"><h1>本地会话</h1><select id="sessions" aria-label="切换会话" class="end"></select><button id="new">＋ 新建</button></div>
+<div class="panel">
+<section>
+<div class="head row"><h2 id="title">主会话</h2><small class="end">Host node · 无模型</small></div>
+<div id="feed" aria-live="polite"><div id="empty"><strong>试一次后台派发</strong><p>载入示例，点击「派发任务」。在 Worker 整理待办时，点击「中途问 MVP」。随后停止输入，观察原会话是否自动收到结果。</p><button id="example" class="green">载入会议记录</button></div></div>
+<div id="tasks" aria-live="polite"></div>
+<form id="compose">
+<div class="row"><button type="button" id="load">示例记录</button><button type="button" id="quick">中途问 MVP</button><label class="end"><input type="checkbox" id="hold">直答延迟 12 秒</label></div>
+<textarea id="text" rows="3" aria-label="消息" placeholder="派发任务时，每条行动项以「待办：」开头。提问支持 MVP 和 ping，其余保存为等待模型。"></textarea>
+<div id="err" role="alert"></div>
+<div class="row"><small class="desktop">本地规则演示 · 数据留在本机</small><button type="button" class="end" id="ask">提问</button><button type="submit" class="green">派发任务</button></div>
+</form>
+</section>
+<aside><div class="head row"><h2>事件流</h2><small class="end" id="count">0 条</small></div><div id="log"></div></aside>
+</div></main>
+<script>
+const $=id=>document.getElementById(id), names=new Set(['主会话']), drafts=new Map(), jobs=new Map();
+const retries=new Map(),retryMessage='连接中断，提交状态未确认。请重试相同操作，Host 会去重。';
+let session=localStorage.getItem('session')||'主会话',ws,cursor=0,count=0,reconnect,posting=false;
+const demo='12 月 26 日 · 原型评审\n先验证消息派发和自动回传。\n待办：创建单机 Host\n待办：测试 Worker 执行时继续聊天\n待办：确认结果只回原会话一次';
+const mark=()=>{$('text').value=demo;$('text').focus()};
+$('load').onclick=$('example').onclick=mark;
+function add(el,tag,str,cls=''){const x=document.createElement(tag);x.textContent=str;x.className=cls;el.append(x);return x}
+function list(){
+ names.add(session);const sel=$('sessions');sel.replaceChildren();
+ for(const name of names)sel.add(new Option(name,name));sel.value=session;
+}
+async function refresh(){
+ try{const r=await fetch('/api/sessions');if(!r.ok)return;for(const name of await r.json())names.add(name);list()}catch{}
+}
+const status={registered:'已登记',dispatched:'排队中',running:'执行中',progress:'整理中',recovered:'正在恢复',returned:'已返回',callback_queued:'等待原会话空闲',answer_queued:'直答排队中'};
+function onRuntimeEvent(e){
+ if(e.session!==session||e.seq<=cursor)return;
+ cursor=e.seq;count++;$('count').textContent=count+' 条';
+ const stamp=new Date(e.at).toLocaleTimeString('zh-CN',{hour12:false})+'.'+String(e.at%1000).padStart(3,'0');
+ const log=$('log'),row=document.createElement('div');log.prepend(row);
+ add(row,'small',stamp+'   ·   #'+e.task+'   ·   seq '+e.seq);
+ add(row,'b',e.role);add(row,'code',e.stage);
+ if(status[e.stage])jobs.set(e.task,status[e.stage]+(e.progress>0?'  '+e.progress+'%':''));
+ if(['delivered','answer','failed'].includes(e.stage))jobs.delete(e.task);
+ $('tasks').replaceChildren();for(const [id,msg] of jobs)add($('tasks'),'div','任务 #'+id+' · '+msg);
+ if(!['submitted','ack','delivered','failed','answer','waiting_model'].includes(e.stage))return;
+ $('empty').hidden=true;
+ const feed=$('feed'),article=add(feed,'article','',e.role==='User'?'user':'');
+ add(article,'small',(e.role==='User'?'你':e.role)+'  ·  #'+e.task+'  ·  '+stamp.slice(0,8));
+ add(article,'p',e.text);feed.scrollTop=feed.scrollHeight;
+}
+function connect(){
+ const url=new URL('/ws',location.href);url.protocol='ws:';url.search=new URLSearchParams({session,after:cursor});
+ const socket=new WebSocket(url);ws=socket;
+ socket.onopen=()=>{if(ws!==socket)return;$('connection').textContent='Host 已连接';$('connection').classList.add('ok');refresh()};
+ socket.onmessage=m=>{if(ws===socket)onRuntimeEvent(JSON.parse(m.data))};
+ socket.onclose=()=>{if(ws!==socket)return;$('connection').textContent='重连中';$('connection').classList.remove('ok');reconnect=setTimeout(connect,1000)};
+}
+function choose(name){
+ drafts.set(session,$('text').value);
+ session=name;localStorage.setItem('session',name);list();cursor=0;count=0;jobs.clear();
+ $('text').value=drafts.get(name)||'';$('title').textContent=name;
+ $('feed').querySelectorAll('article').forEach(x=>x.remove());$('empty').hidden=false;
+ $('log').replaceChildren();$('tasks').replaceChildren();$('count').textContent='0 条';$('err').textContent=retries.has(session)?retryMessage:'';
+ clearTimeout(reconnect);if(ws)ws.close();connect();
+}
+$('sessions').onchange=e=>choose(e.target.value);
+$('new').onclick=()=>{const name=prompt('新建或打开会话')?.trim();if(!name)return;
+ if(new TextEncoder().encode(name).length>128||/[\u0000-\u001f\u007f-\u009f]/.test(name)){alert('会话名过长或含控制字符');return}choose(name)};
+async function send(kind,quick=false){
+ if(posting)return;
+ const text=quick?'MVP 是什么意思？':$('text').value.trim();
+ if(!text){$('err').textContent='请先输入内容或载入示例。';return}
+ const body={session,kind,text,hold_ms:kind==='ask'&&$('hold').checked?12000:0};
+ const key=JSON.stringify(body),retry=retries.get(session);
+ body.request_id=retry?.key===key?retry.id:crypto.randomUUID();
+ posting=true;$('err').textContent='';
+ try{
+  const r=await fetch('/api/messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(8000)});
+  if(!r.ok){const message=await r.text();if(body.session===session)$('err').textContent=message;return}
+  retries.delete(body.session);
+  if(!quick&&body.session===session&&$('text').value.trim()===text)$('text').value='';
+ }catch{retries.set(body.session,{key,id:body.request_id});if(body.session===session)$('err').textContent=retryMessage}
+ finally{posting=false}
+}
+$('compose').onsubmit=e=>{e.preventDefault();send('dispatch')};
+$('ask').onclick=()=>send('ask');$('quick').onclick=()=>send('ask',true);
+window.addEventListener('focus',refresh);choose(session);
+</script></html>

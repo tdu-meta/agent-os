@@ -9,7 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tungstenite::{client, client::IntoClientRequest, Error, HandshakeError, WebSocket};
 
@@ -27,7 +27,9 @@ impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.proc.kill();
         let _ = self.proc.wait();
-        let _ = fs::remove_dir_all(&self.dir);
+        if !self.dir.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 }
 impl Host {
@@ -35,6 +37,9 @@ impl Host {
         Self::start(false)
     }
     fn start(third: bool) -> Self {
+        Self::with_delay(third, 200)
+    }
+    fn with_delay(third: bool, ms: u64) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "aos-multi-{}-{}",
             std::process::id(),
@@ -44,6 +49,14 @@ impl Host {
                 .as_nanos()
         ));
         fs::create_dir(&dir).unwrap();
+        Self::launch(dir, third, ms)
+    }
+    fn restart_two_users(mut self) -> Self {
+        self.proc.kill().unwrap();
+        self.proc.wait().unwrap();
+        Self::launch(std::mem::take(&mut self.dir), false, 200)
+    }
+    fn launch(dir: PathBuf, third: bool, ms: u64) -> Self {
         let mut accounts = json!([
             {"user_id":"alice","role":"admin","token":ALICE},
             {"user_id":"bob","role":"user","token":BOB}
@@ -57,7 +70,7 @@ impl Host {
         let proc = Command::new(env!("CARGO_BIN_EXE_agent-os-runtime"))
             .current_dir(&dir)
             .env("PORT", "0")
-            .env("DEMO_MS", "200")
+            .env("DEMO_MS", ms.to_string())
             .env("AGENT_OS_DB", dir.join("test.db"))
             .env("AGENT_OS_ACCOUNTS", accounts.to_string())
             .stdout(Stdio::piped())
@@ -279,5 +292,126 @@ fn three_users_have_distinct_inboxes_and_only_one_admin() {
         let rows = rows.as_array().unwrap();
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|row| row["task"] == receipt["task"]));
+    }
+}
+
+#[test]
+fn worker_slots_serialize_per_account_and_overlap_between_accounts() {
+    // Judge ordering by durable, global event sequence, not elapsed time.
+    let h = Host::with_delay(false, 800);
+    let send =
+        |token: &str, name: &str, text: &str| {
+            h.request(token, "/api/messages", Some(json!({
+            "session":name,"request_id":"same","kind":"dispatch","text":format!("TODO: {text}")
+        })), 202)["task"].as_i64().unwrap()
+        };
+    let (a, b) = thread::scope(|s| {
+        let first = s.spawn(|| send(ALICE, "main", "a-only"));
+        let second = send(BOB, "main", "b-only");
+        (first.join().unwrap(), second)
+    });
+    let queued = send(ALICE, "other", "a-next");
+    let deadline = Instant::now() + LIMIT;
+    let verify = |token: &str, session: &str, id: i64, marker: &str| {
+        let rows = loop {
+            let events = h.request(token, &format!("/api/events?session={session}"), None, 200);
+            let rows = events.as_array().unwrap();
+            assert!(rows
+                .iter()
+                .all(|e| e["task"] == id && e["session"] == session));
+            if rows.iter().any(|e| e["stage"] == "delivered") {
+                break events;
+            }
+            assert!(Instant::now() < deadline, "no callback for {id}");
+            thread::sleep(Duration::from_millis(20));
+        };
+        let once = |stage: &str| {
+            let mut matches = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["stage"] == stage);
+            let row = matches.next().expect(stage);
+            assert!(matches.next().is_none(), "duplicate {stage} for {id}");
+            row["seq"].as_i64().unwrap()
+        };
+        let (submitted, start, progress, end, delivered) = (
+            once("submitted"),
+            once("running"),
+            once("progress"),
+            once("returned"),
+            once("delivered"),
+        );
+        assert!(submitted < start && start < progress && progress < end && end < delivered);
+        assert!(rows.as_array().unwrap().last().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains(marker));
+        (submitted, start, end)
+    };
+    let (_, start_a, end_a) = verify(ALICE, "main", a, "a-only");
+    let (_, start_b, end_b) = verify(BOB, "main", b, "b-only");
+    let (queued_at, next_start, _) = verify(ALICE, "other", queued, "a-next");
+    assert!(
+        start_a.max(start_b) < end_a.min(end_b),
+        "independent users did not overlap"
+    );
+    assert!(
+        queued_at < end_a && end_a < next_start,
+        "same account must queue across sessions"
+    );
+}
+
+#[test]
+fn resource_metadata_is_private_across_users_kinds_and_restart() {
+    let h = Host::new();
+    let register = |token| {
+        h.request(
+            token,
+            "/api/messages",
+            Some(json!({
+                "session":"main","kind":"ask","request_id":"one","text":"ping"
+            })),
+            202,
+        );
+    };
+    let url = |kind: &str| format!("/api/resources?session=main&kind={kind}&name=note");
+    let payload = |kind: &str, owner: &str| {
+        json!({
+            "session":"main","kind":kind,"name":"note","value":format!("{owner}-{kind}")
+        })
+    };
+    let kinds = ["memory", "artifact", "job"];
+    register(BOB);
+    for kind in kinds {
+        h.request("", &url(kind), None, 401);
+        h.request("", "/api/resources", Some(payload(kind, "guest")), 401);
+        assert_eq!(
+            h.request(BOB, "/api/resources", Some(payload(kind, "bob")), 200),
+            json!({"ok":true})
+        );
+        // Admin has no matching session. Neither read nor write may adopt Bob's binding.
+        h.request(ALICE, &url(kind), None, 404);
+        h.request(ALICE, "/api/resources", Some(payload(kind, "alice")), 404);
+    }
+    register(ALICE);
+    for kind in kinds {
+        h.request(ALICE, &url(kind), None, 404);
+        let mut forged = payload(kind, "forged");
+        forged["owner_id"] = json!("bob");
+        h.request(ALICE, "/api/resources", Some(forged), 422);
+        assert_eq!(
+            h.request(ALICE, "/api/resources", Some(payload(kind, "alice")), 200),
+            json!({"ok":true})
+        );
+    }
+    let h = h.restart_two_users();
+    for (token, owner) in [(ALICE, "alice"), (BOB, "bob")] {
+        for kind in kinds {
+            assert_eq!(
+                h.request(token, &url(kind), None, 200),
+                json!({"value":format!("{owner}-{kind}")})
+            );
+        }
     }
 }

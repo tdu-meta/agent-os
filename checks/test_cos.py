@@ -1,5 +1,5 @@
 import unittest
-from cos import SID, COS, plan, alarms
+from cos import SID, COS, plan, alarms, valid_source
 class CoSTest(unittest.TestCase):
  def setUp(self):
   self.rows={sid:dict(type='session',title=f'[Milestone] {m} test',checks=['evidence'],done=[True],status='已通过',issue='ok') for m,sid in SID.items()}
@@ -17,7 +17,65 @@ class CoSTest(unittest.TestCase):
  def test_pause(self):
   self.rows['s3']['status']='已暂停'
   self.assertEqual(plan(self.rows)['M2']['state'],'paused')
+ def test_git_source(self):
+  prefix='https://github.com/tdu-meta/agent-os/commit/'
+  rev='a012345678'*4
+  self.assertTrue(valid_source(prefix+rev))
+  for bad in [None, 'libfile_old', prefix+'main',prefix+rev[:7], prefix+rev+'x',
+              prefix+rev+'?x',prefix+rev+'\n',prefix.replace('tdu-meta','other')+rev,
+              prefix.replace('agent-os','different')+rev,prefix.replace('https:', 'http:')+rev]:
+   self.assertFalse(valid_source(bad),bad)
  def test_dedupe(self):
   self.assertEqual(alarms({'mac':'x'},{'mac':'y','key':'z'}),{'key':'z'})
   self.assertEqual(alarms({},{'mac':'y'}),{'mac':'y'})
+
+class DispatchRound(unittest.TestCase):
+ def test_migrate_then_dedupe_and_clear(self):
+  """Exercise the real CLI against an in-memory state endpoint."""
+  import io, json, tempfile
+  from pathlib import Path
+  from unittest.mock import patch
+  import cos
+  rows={sid:dict(id=sid,type='session',title=f'[Milestone] {m} test',checks=['evidence'],done=[False],status='待验证',issue='',v=1,updated=0) for m,sid in SID.items()}
+  rows[COS]=dict(id=COS,status='执行中',type='session',updated=0)
+  rows[cos.CONTROL]=dict(id=cos.CONTROL,sid=COS,type='note',title='CoS',text='',v=1,updated=0,
+      dispatch=dict(source='libfile_legacy',blocked={},lease='',until=0,sequence=3))
+  def serve(req,timeout):
+   self.assertEqual(req.full_url,cos.URL)
+   if req.data is None:
+    data=list(rows.values())
+   else:
+    data=json.loads(req.data)
+    self.assertEqual(data['v'],rows.get(data['id'],{'v':0})['v'])
+    data['v']+=1
+    rows[data['id']]=data
+   return io.BytesIO(json.dumps(data).encode())
+  def call(*args):
+   out=io.StringIO()
+   with patch('sys.stdin',io.StringIO('test-only\\n')),patch('sys.stdout',out),patch('sys.argv',['cos.py',*args]),patch('urllib.request.build_opener') as opener:
+    opener.return_value.open.side_effect=serve
+    cos.main()
+   return out.getvalue().strip()
+  source='https://github.com/tdu-meta/agent-os/commit/'+'d'*40
+  with tempfile.TemporaryDirectory() as tmp:
+   payload=Path(tmp)/'round.json'
+   for blocked,expected in [({'device':'need access'},{'device':'need access'}),({'device':'same issue'},{}),({},{})]:
+    lease=json.loads(call('claim'))['control']['lease']
+    self.assertEqual(call('claim'),'BUSY')
+    payload.write_text(json.dumps(dict(assign={'M1':'test'})))
+    self.assertEqual(call('assign',lease,str(payload)),'VERIFIED 1')
+    body=dict(finish={'M1':'scope only'},summary='tested',source='libfile_legacy',blockers=blocked)
+    payload.write_text(json.dumps(body))
+    with self.assertRaises(SystemExit):
+     call('finish',lease,str(payload))
+    self.assertEqual(rows[cos.CONTROL]['dispatch']['lease'],lease)
+    body['source']=source
+    payload.write_text(json.dumps(body))
+    result=call('finish',lease,str(payload))
+    self.assertEqual(json.loads(result.splitlines()[0])['notify_only'],expected)
+    state=json.loads(call('status'))['control']
+    self.assertEqual((state['lease'],state['source'],state['blocked']),('',source,blocked))
+  rows[COS]['status']='已暂停'
+  self.assertEqual(call('claim'),'PAUSED_OR_COMPLETE')
+
 if __name__=='__main__':unittest.main()

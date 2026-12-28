@@ -23,6 +23,11 @@ def plan(rows):
     return result
 def alarms(old,blockers):
     return {k:v for k,v in blockers.items() if k not in old}
+def valid_source(source):
+    # Only immutable commits in the owner's private runtime repository.
+    return isinstance(source, str) and bool(re.fullmatch(
+        r'https://github[.]com/tdu-meta/agent-os/commit/[0-9a-f]{40}', source
+    ))
 def now():return int(time.time()*1000)
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):return None
@@ -84,7 +89,7 @@ def main():
     entries=payload[op]
     if op=='finish':
         assert isinstance(payload['blockers'],dict) and payload['summary'].strip()
-        assert re.fullmatch('libfile_[a-zA-Z0-9_-]+',payload['source'])
+        if not valid_source(payload.get('source')):sys.exit('Expected pinned agent-os Git commit URL')
     written=[]
     for m,text in entries.items():
         assert m in SID and text.strip()

@@ -127,6 +127,7 @@ impl Db {
         if expected != actual {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        crate::resources::init(&tx)?;
         for (owner, _) in &expected {
             let ids = tx
                 .prepare(include_str!("queue_sql/recover.sql"))?

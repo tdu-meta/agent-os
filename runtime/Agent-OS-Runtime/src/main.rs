@@ -4,6 +4,8 @@ mod demo;
 mod owned;
 #[cfg(test)]
 mod owned_tests;
+mod resource_api;
+mod resources;
 #[cfg(test)]
 mod tests;
 
@@ -438,6 +440,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .route(
             "/api/health",
             get(|| async { Json(json!({"ok":true,"model":false,"worker":"local-demo"})) }),
+        )
+        .route(
+            "/api/resources",
+            get(resource_api::get).post(resource_api::put),
         )
         .route("/api/me", get(me))
         .route("/api/admin/users", get(list_users))

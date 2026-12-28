@@ -1,6 +1,15 @@
-# Agent OS · CoS r3
+# Agent OS · Rust MVP
 
-基于 Library 的 Agent-OS-CoS-r2.zip，SHA256 为 10af4a2354f693c9c8a2e7b63f4c4cb61d0df3c13e68a5e22475ff5ffcd18f7e。调度入口 cos.py 与 COS.md 保持不变。COS.md 尾段记录的是 r1 起点。当前状态见私有工作台 https://agent-os-lab.tfang-du.chatgpt.site/#cos-agent-os 。
+源码以私有 GitHub 仓库 [tdu-meta/agent-os](https://github.com/tdu-meta/agent-os) 的 main 为准。首次用有权限的账号执行以下命令。
+
+    git clone https://github.com/tdu-meta/agent-os.git
+    cd agent-os
+
+后续在仓库内运行 git pull --ff-only。若本地历史分叉，先检查 git status 和 git log，保留本地工作。不要把旧解压目录直接复制到仓库。任务状态、验收和已验证提交见[工作台](https://agent-os-lab.tfang-du.chatgpt.site/#cos-agent-os)。COS.md 记录派单流程。
+
+## M3 会话资源
+
+多用户模式下，通过已认证的 POST /api/resources 写入已存在会话的元数据。请求字段为 session、kind、name 和 value。kind 可为 memory、artifact 或 job。GET /api/resources?session=main&kind=memory&name=note 读取同一用户会话下的记录。所有者仅从服务端认证主体取得，管理员也不能跨账号查看。未找到会话或记录时返回 404。value 为不超过 16384 字节的 UTF-8 文本。此接口不打开文件、不执行任务、不存储凭据。Worker 的系统级文件和凭据隔离仍待验证。
 
 ## 保留 M1 本机演示记录
 
@@ -14,15 +23,15 @@
 
 本轮交付本机 API。沿用单用户模式时不要设置 AGENT_OS_ACCOUNTS。多用户模式使用独立全新 AGENT_OS_DB 路径和 AGENT_OS_ACCOUNTS 环境变量，后者为 JSON 数组，含 2 或 3 个对象。每个对象有独立的 user_id、role 和 token。仅一名 admin，其余为 user。每个 token 使用独立安全随机源生成 32 字节并转成 64 位小写十六进制。请勿将真实凭据放进示例、日志、URL 或工程包。仅重开同一份账号与角色配置的多用户库，禁止指向现有业务库。演示配置不提供在线身份管理或令牌吊销。
 
-HTTP 和 WebSocket 握手均要求 Authorization Bearer 请求头。GET /api/me 查询本人。GET /api/admin/users 仅管理员可列出账号和角色。管理员也不能读取他人的会话。每个账号一个串行 Worker 循环，进度和完成依原始任务归属落库。子进程不继承账号环境变量。现有单用户网页仍只支持单用户演示，多用户尚无浏览器登录流程。未开启远程访问。Worker 文件系统隔离和 Memory、Artifact、Job 尚待实现，M3 尚未验收。
+HTTP 和 WebSocket 握手均要求 Authorization Bearer 请求头。GET /api/me 查询本人。GET /api/admin/users 仅管理员可列出账号和角色。管理员也不能读取他人的会话。每个账号一个串行 Worker 循环，进度和完成依原始任务归属落库。子进程不继承账号环境变量。现有单用户网页仍只支持单用户演示，多用户尚无浏览器登录流程。未开启远程访问。Worker 文件系统隔离仍在验证，M3 尚未验收。
 
 ## 复现验证
 
-在 Linux 的一次性数据库、合成账号和回环端口完成测试。原始输出见 results.txt。需 Rust 1.90+、C 编译器、Bash、Python 3.11+ 与 Node 22+。以下命令不接触用户数据库。不要设置真实账号环境变量。
+在 Linux 的一次性数据库、合成账号和回环端口完成测试。r3 基线见 results.txt，后续测试记录见 evidence/。需 Rust 1.90+、C 编译器、Bash、Python 3.11+ 与 Node 22+。以下命令不接触用户数据库。不要设置真实账号环境变量。
 
     (cd runtime/Agent-OS-Runtime && cargo fmt --check && cargo test --locked)
     bash verify.sh
     python3 checks/export_live.py runtime/Agent-OS-Runtime/target/debug/agent-os-runtime
     python3 checks/m1_live.py --binary runtime/Agent-OS-Runtime/target/debug/agent-os-runtime
 
-Rust 共 29 项，其中 4 项是多用户真实进程测试，覆盖双账号并发、三账号权限、同名重试、伪造身份、HTTP 和 WebSocket 隔离与回放。verify.sh 另有 44 项检查，含模拟或静态测试。M7 预检单独列出。导出检查使用两个虚构会话 270 条事件，测试分页、文件权限和重复导出。M1 HTTP 检查覆盖即时与排队发言，在 Linux 执行，未代替 Mac 浏览器实测。
+r3 基线的 Rust 共 29 项，其中 4 项是多用户真实进程测试，覆盖双账号并发、三账号权限、同名重试、伪造身份、HTTP 和 WebSocket 隔离与回放。verify.sh 另有 44 项检查，含模拟或静态测试。M7 预检单独列出。导出检查使用两个虚构会话 270 条事件，测试分页、文件权限和重复导出。M1 HTTP 检查覆盖即时与排队发言，在 Linux 执行，未代替 Mac 浏览器实测。

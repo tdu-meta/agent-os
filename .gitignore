@@ -1,0 +1,27 @@
+# Local runtime data, personal history and credentials
+*.db
+*.db-*
+*.db.lock
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.sqlite*.lock
+M1-*/
+m1-evidence.json
+Agent-OS-M1-*.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+accounts.json
+credentials.json
+secrets/
+# Build and OS files
+target/
+__pycache__/
+*.py[cod]
+.DS_Store
+*.bundle
+*.zip

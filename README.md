@@ -35,3 +35,24 @@ HTTP 和 WebSocket 握手均要求 Authorization Bearer 请求头。GET /api/me 
     python3 checks/m1_live.py --binary runtime/Agent-OS-Runtime/target/debug/agent-os-runtime
 
 r3 基线的 Rust 共 29 项，其中 4 项是多用户真实进程测试，覆盖双账号并发、三账号权限、同名重试、伪造身份、HTTP 和 WebSocket 隔离与回放。verify.sh 另有 44 项检查，含模拟或静态测试。M7 预检单独列出。导出检查使用两个虚构会话 270 条事件，测试分页、文件权限和重复导出。M1 HTTP 检查覆盖即时与排队发言，在 Linux 执行，未代替 Mac 浏览器实测。
+
+## M4 跨客户端接续
+
+单用户网页首次在窄屏默认进入 Main Chat，电脑首次新建会话。再次访问保留上次手动选择。选择「Main Chat · 主会话」可回放同一历史并追问。先构建新的嵌入式页面，再运行双客户端实测。
+
+    (cd runtime/Agent-OS-Runtime && cargo build --locked)
+    node checks/m4.mjs --binary runtime/Agent-OS-Runtime/target/debug/agent-os-runtime
+
+此测试使用两个独立的网页脚本上下文和一个真实 Rust Host，网络限于回环。实体手机和电脑验收仍需两端能安全访问同一 Host。手机的 localhost 指向手机自己。不要在公网或局域网直接开放单用户演示端口。
+
+## M5 两路演示任务
+
+在单用户演示中选择「派发任务」，提交下面三行。两路同时执行，各自报告进度。父任务只回传一份汇总。首行改成 /parallel timeout=B 可模拟 B 超时，返回 A 的结果并标明 B 的缺项。多用户模式会拒绝此命令，以保留每个账号一个执行槽的限制。
+
+    /parallel
+    TODO: alpha
+    TODO: beta
+
+运行进程级回归测试。两项测试都使用一次性数据库和真实子进程。
+
+    (cd runtime/Agent-OS-Runtime && cargo test --locked --test fanout -- --nocapture)

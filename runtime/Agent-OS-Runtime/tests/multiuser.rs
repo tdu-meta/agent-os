@@ -415,3 +415,16 @@ fn resource_metadata_is_private_across_users_kinds_and_restart() {
         }
     }
 }
+
+#[test]
+fn parallel_demo_cannot_bypass_multiuser_slots() {
+    let h = Host::new();
+    for token in [ALICE, BOB] {
+        let msg = json!({
+            "session":"main", "request_id":"fork", "kind":"dispatch",
+            "text":"/parallel timeout=B\nTODO: a\nTODO: b"
+        });
+        h.request(token, "/api/messages", Some(msg), 403);
+        assert_eq!(h.request(token, "/api/sessions", None, 200), json!([]));
+    }
+}

@@ -4,6 +4,7 @@ mod demo;
 mod owned;
 #[cfg(test)]
 mod owned_tests;
+mod parallel;
 mod resource_api;
 mod resources;
 #[cfg(test)]
@@ -47,10 +48,20 @@ impl Host {
     }
 }
 
-async fn child(host: &Host, job: Job, subject: Subject) -> std::io::Result<Result<String, String>> {
+async fn child(
+    host: &Host,
+    job: Job,
+    subject: Subject,
+    branch: Option<parallel::Branch>,
+) -> std::io::Result<Result<String, String>> {
     // Workers receive their own job via stdin. Do not inherit Host secrets.
     let mut command = Command::new(std::env::current_exe()?);
     worker_guard::prepare(&mut command);
+    let late = branch.is_some_and(|b| b.simulate_timeout);
+    if late {
+        // Fix the gap between the child's progress and result at 600 ms.
+        command.env("DEMO_MS", "1200");
+    }
     let mut proc = command
         .arg(if host.accounts.is_some() {
             "--guarded-worker"
@@ -80,7 +91,10 @@ async fn child(host: &Host, job: Job, subject: Subject) -> std::io::Result<Resul
             .db
             .call(move |c| match subject.0 {
                 Some(uid) => db::progress_for(c, &uid, id),
-                None => db::progress(c, id),
+                None => match branch {
+                    Some(b) => db::branch_progress(c, id, b.label),
+                    None => db::progress(c, id),
+                },
             })
             .await
         {
@@ -89,7 +103,20 @@ async fn child(host: &Host, job: Job, subject: Subject) -> std::io::Result<Resul
         host.notify();
     }
     let mut result = String::new();
-    out.read_to_string(&mut result).await?;
+    if late {
+        // Exercise a real deadline and reap the timed-out process before join.
+        match timeout(Duration::from_millis(50), out.read_to_string(&mut result)).await {
+            Ok(read) => {
+                read?;
+            }
+            Err(_) => {
+                proc.kill().await?;
+                return Ok(Err("超时，已停止该进程。".into()));
+            }
+        }
+    } else {
+        out.read_to_string(&mut result).await?;
+    }
     let status = proc.wait().await?;
     Ok(if status.success() && !result.trim().is_empty() {
         Ok(result.trim().to_owned())
@@ -125,12 +152,15 @@ async fn worker_loop(host: Host, subject: Subject) {
         };
         let id = job.id;
         host.notify();
-        let result =
-            match timeout(Duration::from_secs(40), child(&host, job, subject.clone())).await {
-                Ok(Ok(r)) => r,
-                Ok(Err(e)) => Err(format!("Worker 读写失败。{e}")),
-                Err(_) => Err("Worker 超时，已停止该进程。".into()),
-            };
+        let result = match timeout(
+            Duration::from_secs(40),
+            parallel::execute(&host, job, subject.clone()),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => Err("Worker 超时，已停止该进程。".into()),
+        };
         loop {
             let r = result.clone();
             let owner = subject.clone();
@@ -252,6 +282,14 @@ async fn send(
             StatusCode::BAD_REQUEST,
             "请检查会话、消息、发送类型和 request_id。",
         ));
+    }
+    if input.kind == "dispatch"
+        && parallel::parse(&input.text)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?
+            .is_some()
+        && actor.0.is_some()
+    {
+        return Err((StatusCode::FORBIDDEN, "并行演示仅限单用户模式。"));
     }
     let receipt = host
         .db

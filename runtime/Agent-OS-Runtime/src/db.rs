@@ -377,6 +377,17 @@ pub fn progress_for(c: &Connection, owner: &str, id: i64) -> Result<()> {
     tx.commit()
 }
 
+pub fn branch_progress(c: &Connection, id: i64, label: &str) -> Result<()> {
+    let text = format!("Worker {label} 正在整理子任务");
+    c.execute(
+        "INSERT INTO events(session,task,at,role,stage,text,progress)
+         SELECT session,id,?2,'Worker','progress',?3,50 FROM tasks
+         WHERE id=?1 AND kind='dispatch' AND status='running'",
+        params![id, now(), text],
+    )?;
+    Ok(())
+}
+
 pub fn progress(c: &Connection, id: i64) -> Result<()> {
     log(
         c,

@@ -75,6 +75,29 @@ class DispatchRound(unittest.TestCase):
     self.assertEqual(json.loads(result.splitlines()[0])['notify_only'],expected)
     state=json.loads(call('status'))['control']
     self.assertEqual((state['lease'],state['source'],state['blocked']),('',source,blocked))
+   lease=json.loads(call('claim'))['control']['lease']
+   def event(**kw):
+    payload.write_text(json.dumps(kw))
+    return json.loads(call('event',lease,str(payload)))
+   self.assertEqual(event(id="start",kind="resume",milestone="M1")["actions"],["implement:M1"])
+   version=rows[cos.CONTROL]['v']
+   self.assertEqual(event(id="start",kind="resume",milestone="M1")["actions"],[])
+   self.assertEqual(rows[cos.CONTROL]['v'],version)
+   payload.write_text(json.dumps(body))
+   with self.assertRaisesRegex(SystemExit,'DRAIN_REQUIRED'):call('finish',lease,str(payload))
+   event(id="wait",kind="wait",milestone="M1",attempt=1,reason="device")
+   rows[SID["M1"]]["v"]+=1
+   payload.write_text(json.dumps(body))
+   with self.assertRaisesRegex(SystemExit,'DRAIN_REQUIRED'):call('finish',lease,str(payload))
+   self.assertEqual(event(id="change",kind="validation",milestone="M1",version=2)["actions"],["implement:M1"])
+   event(id="done",kind="agent_done",milestone="M1",attempt=2)
+   event(id="test",kind="tests_passed",milestone="M1",attempt=2)
+   payload.write_text(json.dumps(dict(milestone="M1",v=2,checks=["evidence"],proof=["test"],environment="local",revision=source)))
+   self.assertIn("implement:M2",call('accept',lease,str(payload)))
+   event(id="wait2",kind="wait",milestone="M2",attempt=1,reason="device")
+   payload.write_text(json.dumps(body))
+   call('finish',lease,str(payload))
+   self.assertEqual(json.loads(call("status"))["recovery"],[])
   rows[COS]['status']='已暂停'
   self.assertEqual(call('claim'),'PAUSED_OR_COMPLETE')
 

@@ -9,7 +9,7 @@
 
 ## M3 会话资源
 
-多用户模式下，通过已认证的 POST /api/resources 写入已存在会话的元数据。请求字段为 session、kind、name 和 value。kind 可为 memory、artifact 或 job。GET /api/resources?session=main&kind=memory&name=note 读取同一用户会话下的记录。所有者仅从服务端认证主体取得，管理员也不能跨账号查看。未找到会话或记录时返回 404。value 为不超过 16384 字节的 UTF-8 文本。此接口不打开文件、不执行任务、不存储凭据。Worker 的系统级文件和凭据隔离仍待验证。
+多用户模式下，通过已认证的 POST /api/resources 写入已存在会话的元数据。请求字段为 session、kind、name 和 value。kind 可为 memory、artifact 或 job。GET /api/resources?session=main&kind=memory&name=note 读取同一用户会话下的记录。所有者仅从服务端认证主体取得，管理员也不能跨账号查看。未找到会话或记录时返回 404。value 为不超过 16384 字节的 UTF-8 文本。此接口不打开文件、不执行任务、不存储凭据。多用户演示 Worker 仅支持有 close_range 和 seccomp 的 Linux x86_64。启动时清空宿主环境和多余描述符，在读取任务前安装系统调用白名单。未确认隔离就拒绝发送任务。此限制不影响单用户 Mac 演示，也不能直接套用于任意第三方程序。
 
 ## 保留 M1 本机演示记录
 
@@ -23,7 +23,7 @@
 
 本轮交付本机 API。沿用单用户模式时不要设置 AGENT_OS_ACCOUNTS。多用户模式使用独立全新 AGENT_OS_DB 路径和 AGENT_OS_ACCOUNTS 环境变量，后者为 JSON 数组，含 2 或 3 个对象。每个对象有独立的 user_id、role 和 token。仅一名 admin，其余为 user。每个 token 使用独立安全随机源生成 32 字节并转成 64 位小写十六进制。请勿将真实凭据放进示例、日志、URL 或工程包。仅重开同一份账号与角色配置的多用户库，禁止指向现有业务库。演示配置不提供在线身份管理或令牌吊销。
 
-HTTP 和 WebSocket 握手均要求 Authorization Bearer 请求头。GET /api/me 查询本人。GET /api/admin/users 仅管理员可列出账号和角色。管理员也不能读取他人的会话。每个账号一个串行 Worker 循环，进度和完成依原始任务归属落库。子进程不继承账号环境变量。现有单用户网页仍只支持单用户演示，多用户尚无浏览器登录流程。未开启远程访问。Worker 文件系统隔离仍在验证，M3 尚未验收。
+HTTP 和 WebSocket 握手均要求 Authorization Bearer 请求头。GET /api/me 查询本人。GET /api/admin/users 仅管理员可列出账号和角色。管理员也不能读取他人的会话。每个账号一个串行 Worker 循环，进度和完成依原始任务归属落库。子进程不继承账号环境变量。现有单用户网页仍只支持单用户演示，多用户尚无浏览器登录流程。未开启远程访问。
 
 ## 复现验证
 

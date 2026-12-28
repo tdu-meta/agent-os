@@ -8,6 +8,7 @@ mod resource_api;
 mod resources;
 #[cfg(test)]
 mod tests;
+mod worker_guard;
 
 use axum::{
     extract::{
@@ -24,7 +25,7 @@ use db::{Db, Event, Input, Job};
 use owned::Principal;
 use serde::Deserialize;
 use serde_json::json;
-use std::{net::SocketAddr, process::Stdio, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -49,24 +50,29 @@ impl Host {
 async fn child(host: &Host, job: Job, subject: Subject) -> std::io::Result<Result<String, String>> {
     // Workers receive their own job via stdin. Do not inherit Host secrets.
     let mut command = Command::new(std::env::current_exe()?);
-    command.env_clear();
-    if let Some(ms) = std::env::var("DEMO_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-    {
-        command.env("DEMO_MS", ms.to_string());
-    }
+    worker_guard::prepare(&mut command);
     let mut proc = command
-        .arg("--worker")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .arg(if host.accounts.is_some() {
+            "--guarded-worker"
+        } else {
+            "--worker"
+        })
         .kill_on_drop(true)
         .spawn()?;
+    let mut out = BufReader::new(proc.stdout.take().unwrap());
+    let mut line = String::new();
+    if host.accounts.is_some() {
+        out.read_line(&mut line).await?;
+        if line != "isolated\n" {
+            return Ok(Err(
+                "Worker 隔离不可用。多用户派发需要 Linux x86_64 的 seccomp 和 close_range。".into(),
+            ));
+        }
+        line.clear();
+    }
     let mut stdin = proc.stdin.take().unwrap();
     stdin.write_all(job.input.as_bytes()).await?;
     drop(stdin);
-    let mut out = BufReader::new(proc.stdout.take().unwrap());
-    let mut line = String::new();
     out.read_line(&mut line).await?;
     if line.trim() == "progress" {
         let id = job.id;
@@ -459,7 +465,15 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    if std::env::args().nth(1).as_deref() == Some("--worker") {
+    let arg = std::env::args().nth(1);
+    if matches!(arg.as_deref(), Some("--worker" | "--guarded-worker")) {
+        if arg.as_deref() == Some("--guarded-worker") {
+            worker_guard::restrict()?;
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "isolated")?;
+            stdout.flush()?;
+        }
         if let Err(e) = demo::worker() {
             if e.kind() != std::io::ErrorKind::BrokenPipe {
                 return Err(e.into());

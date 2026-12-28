@@ -1,4 +1,4 @@
-"""One CoS turn. Access token is sent by the owner via hidden stdin only."""
+"""Durable CoS event dispatcher. Access token is sent by the owner via hidden stdin only."""
 import json, time, sys, urllib.request, urllib.error, re, uuid
 from pathlib import Path
 URL='https://agent-os-lab.tfang-du.chatgpt.site/api/state'
@@ -29,6 +29,81 @@ def valid_source(source):
         r'https://github[.]com/tdu-meta/agent-os/commit/[0-9a-f]{40}', source
     ))
 def now():return int(time.time()*1000)
+
+# Event records are hints. Only the current workbench graph grants eligibility.
+# Versioned sessions are the durable inbox. No user text is executed.
+def versions(rows):
+    return {m:rows[sid].get('v',0) for m,sid in {**SID,'CoS':COS}.items()}
+
+def pending(flow):
+    return [f'{slot["stage"]}:{m}' for m,slot in flow.get('slots',{}).items()
+            if slot['stage'] in ('implement','test','review')]
+
+def recoveries(rows, state):
+    if rows[COS]['status']=='已暂停' or all(n['state']=='accepted' for n in plan(rows).values()):return []
+    flow=state.get('flow',{})
+    if state.get('lease') and state.get('until',0)>now():return []
+    reasons=[]
+    if state.get('lease'):reasons.append('expired')
+    if flow.get('versions')!=versions(rows):reasons.append('validation')
+    if pending(flow):reasons.append('unfinished')
+    return reasons
+
+def react(rows, previous, event):
+    """Compute new actions once. Pending work stays recoverable across crashes."""
+    flow=json.loads(json.dumps(previous))
+    flow['actions']=[]
+    m=event.get('milestone')
+    kind=event.get('kind')
+    eid=event.get('id')
+    seen=flow.setdefault('seen',[])
+    if (not isinstance(eid,str) or not re.fullmatch('[A-Za-z0-9:_.-]{1,128}',eid)
+            or eid in seen or m not in SID or rows[COS]['status']=='已暂停'):
+        return flow
+    graph=plan(rows)
+    slots=flow.setdefault('slots',{})
+    old=flow.get('versions',{})
+    live=versions(rows)
+
+    def start(name, stage):
+        attempt=slots.get(name,{}).get('attempt',0)+int(stage=='implement')
+        slots[name]=dict(stage=stage,attempt=attempt)
+        if stage!='waiting':
+            flow['actions'].append(f'{stage}:{name}')
+
+    if kind in ('validation','resume'):
+        if 'version' in event and event['version']!=live[m]:return flow
+    else:
+        slot=slots.get(m,{})
+        transitions={
+          ('implement','agent_done'):'test', ('test','tests_passed'):'review',
+          ('test','tests_failed'):'implement', ('review','continue'):'implement',
+          ('review','wait'):'waiting', ('implement','wait'):'waiting',
+          ('test','wait'):'waiting', ('waiting','retry'):'implement',
+        }
+        stage=transitions.get((slot.get('stage'),kind))
+        if (not stage or graph[m]['state']!='ready'
+                or type(event.get('attempt')) is not int
+                or slot.get('attempt')!=event['attempt']):return flow
+        if stage=='waiting':
+            reason=event.get('reason','')
+            if not isinstance(reason,str) or not reason.strip() or len(reason)>400:
+                raise ValueError('A specific wait condition is required')
+        if old.get(m)==live[m]:
+            start(m,stage)
+            if stage=='waiting':slots[m]['reason']=reason
+
+    for name,node in graph.items():
+        slot=slots.get(name,{})
+        if node['state']!='ready':
+            if slot:slot['stage']='closed'
+            continue
+        # A revised validation supersedes all results for the older attempt.
+        if not slot or slot['stage']=='closed' or old.get(name)!=live[name]:
+            start(name,'implement')
+    flow.update(versions=live,seen=(seen+[eid])[-128:])
+    return flow
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):return None
 def main():
@@ -59,7 +134,7 @@ def main():
         seen=read()[CONTROL]
         if seen!=control:sys.exit('Unverified control update')
     if op=='status':
-        print(json.dumps(dict(graph=graph,control=state,notes=[(r['sid'],r['title'],r['text']) for r in sorted(a.values(),key=lambda x:x['updated'],reverse=True) if r['type']=='note' and r['sid'] in [COS,*SID.values()]][:18]),ensure_ascii=False));return
+        print(json.dumps(dict(graph=graph,control=state,versions=versions(a),recovery=recoveries(a,state),pending=pending(state.get('flow',{})),paused=a[COS]['status']=='已暂停',notes=[(r['sid'],r['title'],r['text']) for r in sorted(a.values(),key=lambda x:x['updated'],reverse=True) if r['type']=='note' and r['sid'] in [COS,*SID.values()]][:18]),ensure_ascii=False));return
     if op=='claim':
         if a[COS]['status']=='已暂停' or all(x['state']=='accepted' for x in graph.values()):print('PAUSED_OR_COMPLETE');return
         if state['until']>now():print('BUSY');return
@@ -67,16 +142,35 @@ def main():
         state.update(lease=lease,until=now()+55*60000,sequence=state['sequence']+1)
         checkpoint('本轮执行中 · '+str(state['sequence'])+'\n'+state.get('summary',''))
         print(json.dumps(dict(graph=graph,control=state),ensure_ascii=False));return
-    assert op in ('renew','assign','finish','accept')
+    assert op in ('renew','assign','finish','accept','event')
     lease=sys.argv[2]
     assert lease and state['lease']==lease and state['until']>now(),'inactive lease'
     if op=='renew':
         state.update(until=now()+55*60000)
         checkpoint(control['text']);print('RENEWED');return
     payload=json.loads(Path(sys.argv[3]).read_text())
+    def dispatch(event):
+        latest=read()
+        if latest[CONTROL]['v']!=control['v'] or state['until']<=now():sys.exit('CONFLICT')
+        if latest[COS]['status']=='已暂停':sys.exit('PAUSED')
+        prior=state.get('flow',{})
+        flow=react(latest,prior,event)
+        todo=pending(flow)
+        durable={**flow,'actions':[]}
+        if durable!=prior:
+            state['flow']=durable
+            checkpoint('第 '+str(state['sequence'])+' 轮 · '+event['kind']+' · '+event['milestone']+'\n'+
+                       ('待处理 '+'、'.join(todo) if todo else '当前无可执行任务'))
+        print(json.dumps(dict(actions=flow['actions'],pending=todo,slots=flow.get('slots',{})),ensure_ascii=False))
+    if op=='event':
+        dispatch(payload);return
+    if a[COS]['status']=='已暂停' and op!='finish':sys.exit('PAUSED')
     if op=='accept':
         m=payload['milestone']
         assert graph[m]['state']=='ready'
+        if state.get('flow'):
+            assert state['flow']['versions']==versions(a), 'new validation pending'
+            assert state['flow']['slots'][m]['stage']=='review', 'test result required'
         row=a[SID[m]]
         assert payload['v']==row['v'] and row['checks']==payload['checks']
         assert payload['proof'] and len(payload['proof'])==len(row['checks']) and all(x.strip() for x in payload['proof'])
@@ -85,7 +179,15 @@ def main():
         row.update(done=[True]*len(row['checks']),status='已通过',progress=100,issue=(row['issue']+'\n'+proof).strip())
         write(row)
         assert read()[row['id']]==row
+        if state.get('flow'):
+            dispatch(dict(id=f"validation:{m}:{row['v']}",kind='validation',milestone=m,version=row['v']))
         print('ACCEPTED',m);return
+    def require_drained(snapshot):
+        if op!='finish' or not state.get('flow') or snapshot[COS]['status']=='已暂停':return
+        flow=state['flow']
+        if versions(snapshot)!=flow['versions'] or pending(flow):
+            sys.exit('DRAIN_REQUIRED: consume updates and pending work before finish')
+    require_drained(a)
     entries=payload[op]
     if op=='finish':
         assert isinstance(payload['blockers'],dict) and payload['summary'].strip()
@@ -97,6 +199,9 @@ def main():
             assert graph[m]['state'] not in ('accepted','paused')
             if graph[m]['state']=='prep-only': assert text.startswith('独立准备')
         key=f"cos-{state['sequence']}-{op}-{m.lower()}"
+        if op=='assign' and state.get('flow'):
+            slot=state['flow']['slots'].get(m,{})
+            key+='-'+str(slot.get('attempt',0))+'-'+slot.get('stage','prep')
         x=note(key,SID[m],f"[CoS] 第 {state['sequence']} 轮 · "+('派单' if op=='assign' else '回报'),text)
         if key in a:
             assert a[key]['text']==text
@@ -107,7 +212,9 @@ def main():
         for x in written:assert live[x['id']]['text']==x['text'] and live[x['id']]['sid']==x['sid']
     if op=='finish':
         new=alarms(state['blocked'],payload['blockers'])
-        assert read()[CONTROL]['v']==control['v'],'lease changed'
+        latest=read()
+        require_drained(latest)
+        assert latest[CONTROL]['v']==control['v'] and state['until']>now(),'lease changed'
         state.update(lease='',until=0,blocked=payload['blockers'],summary=payload['summary'],source=payload['source'],completed_at=now())
         checkpoint('第 '+str(state['sequence'])+' 轮已结束\n'+state['summary']+'\n当前源码 '+state['source']+'\n待介入 '+('、'.join(state['blocked']) or '无'))
         print(json.dumps({'notify_only':new},ensure_ascii=False))

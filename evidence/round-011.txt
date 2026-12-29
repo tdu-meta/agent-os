@@ -1,0 +1,26 @@
+M7 | slow non-streaming inference and delivery diagnostics
+Parent f27d6fc4bfe4910bd02d6cd527bf2e3b531bc9e4
+Linux x86_64, Rust 1.90.0 offline, Python 3.12.16, Node 24.24.0.
+Only temporary accounts, SQLite and loopback HTTP fixtures. No user device or live model.
+
+Controlled comparison with the real Rust debug binary and default live probe limits
+* Simulated /v1/chat/completions waited 67 seconds per request, then sent one
+  HTTP 200 assistant message containing 42. Count excluded the initial simulated outage.
+* Before: 2 requests, 90.2s elapsed, no delivery, exit 1.
+* After: 1 request, both reminders observed at 1.2s, answer at 67.0s,
+  total 67.3s, one timer-0 and one answer, exit 0.
+* Separate replay probe: two HTTP clients read identical first/main output,
+  no timer-1, mismatched Host and cross-site requests returned 403. Clean SIGINT.
+* Invalid timeouts -1, 0 and 901 rejected. No prompt or model response in Host errors.
+
+Regression runs
+* cargo fmt --check / cargo build --locked / cargo test --locked: 49 Rust tests passed.
+* bash verify.sh: 50 Python and 7 Node tests passed, static M7 preflight only.
+* node checks/m4.mjs --binary runtime/Agent-OS-Runtime/target/debug/agent-os-runtime:
+  8 passed including the 7 script tests above.
+* python3 -B checks/test_m7_live.py -v: 4 passed (progress, HTTP 503 recovery,
+  empty tool_calls, pending answer distinguished from delivered reminders).
+* python3 -B checks/m7_live.py: simulated restart, dual account isolation and retry passed.
+
+Still pending: local inference and physical phone readback on the user's Mac.
+The direct 65s client timeout does not establish why the local service did not answer.

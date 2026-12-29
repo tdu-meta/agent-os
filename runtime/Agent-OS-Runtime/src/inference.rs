@@ -7,6 +7,7 @@ pub struct Local {
     pub owner: String,
     port: u16,
     name: String,
+    timeout: Duration,
 }
 
 impl Local {
@@ -35,7 +36,20 @@ impl Local {
         {
             return Err(INVALID);
         }
-        Ok(Some(Self { owner, port, name }))
+        let seconds = match env::var("AGENT_OS_MODEL_TIMEOUT_SECS") {
+            Err(env::VarError::NotPresent) => 60,
+            value => value
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|n| (1..=900).contains(n))
+                .ok_or("AGENT_OS_MODEL_TIMEOUT_SECS must be 1..900")?,
+        };
+        Ok(Some(Self {
+            owner,
+            port,
+            name,
+            timeout: Duration::from_secs(seconds),
+        }))
     }
 
     pub async fn run(self, host: Host) {
@@ -51,19 +65,25 @@ impl Local {
                     continue;
                 }
                 Ok(Some(job)) => {
-                    if let Some(answer) =
-                        crate::model::answer(self.port, &self.name, &job.input).await
+                    match crate::model::answer(self.port, &self.name, &job.input, self.timeout)
+                        .await
                     {
-                        let owner = self.owner.clone();
-                        if host
-                            .db
-                            .call(move |c| db::model_answer(c, &owner, job.id, &answer))
-                            .await
-                            .is_ok()
-                        {
-                            host.notify();
-                            delay = 1;
-                            continue;
+                        Ok(answer) => {
+                            let owner = self.owner.clone();
+                            if host
+                                .db
+                                .call(move |c| db::model_answer(c, &owner, job.id, &answer))
+                                .await
+                                .is_ok()
+                            {
+                                host.notify();
+                                delay = 1;
+                                continue;
+                            }
+                            eprintln!("本地模型已响应，但写入失败，将重试");
+                        }
+                        Err(error) => {
+                            eprintln!("本地模型请求失败 {error:?}，将在 {delay} 秒后重试")
                         }
                     }
                 }

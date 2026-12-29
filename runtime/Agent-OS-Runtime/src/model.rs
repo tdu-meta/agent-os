@@ -10,13 +10,29 @@ use tokio::{
 
 const MAX_WIRE: usize = 128 * 1024;
 
-pub(crate) async fn answer(port: u16, name: &str, prompt: &str) -> Option<String> {
-    timeout(Duration::from_secs(60), async {
+// Never include the response body, model identifier, or prompt in a diagnostic.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Failure {
+    Connection,
+    Transfer,
+    Timeout,
+    Http(u16),
+    TooLarge,
+    InvalidResponse,
+}
+
+pub(crate) async fn answer(
+    port: u16,
+    name: &str,
+    prompt: &str,
+    limit: Duration,
+) -> Result<String, Failure> {
+    timeout(limit, async {
         let payload = serde_json::to_vec(&json!({
             "model": name, "stream": false,
             "messages": [{"role": "user", "content": prompt}]
         }))
-        .ok()?;
+        .map_err(|_| Failure::InvalidResponse)?;
         let request = format!(
             "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
              Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
@@ -24,38 +40,48 @@ pub(crate) async fn answer(port: u16, name: &str, prompt: &str) -> Option<String
         );
         let mut socket = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
             .await
-            .ok()?;
-        socket.write_all(request.as_bytes()).await.ok()?;
-        socket.write_all(&payload).await.ok()?;
+            .map_err(|_| Failure::Connection)?;
+        socket
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|_| Failure::Transfer)?;
+        socket
+            .write_all(&payload)
+            .await
+            .map_err(|_| Failure::Transfer)?;
         let mut wire = Vec::new();
         socket
             .take(MAX_WIRE as u64 + 1)
             .read_to_end(&mut wire)
             .await
-            .ok()?;
-        parse(&wire)
+            .map_err(|_| Failure::Transfer)?;
+        decode(&wire)
     })
     .await
-    .ok()?
+    .map_err(|_| Failure::Timeout)?
 }
 
 // A single close-delimited exchange. Never allocate based on advertised sizes.
-fn parse(wire: &[u8]) -> Option<String> {
+fn decode(wire: &[u8]) -> Result<String, Failure> {
     if wire.len() > MAX_WIRE {
-        return None;
+        return Err(Failure::TooLarge);
     }
     let mut headers = [httparse::EMPTY_HEADER; 48];
     let mut response = httparse::Response::new(&mut headers);
-    let httparse::Status::Complete(n) = response.parse(wire).ok()? else {
-        return None;
+    let Ok(httparse::Status::Complete(n)) = response.parse(wire) else {
+        return Err(Failure::InvalidResponse);
     };
-    if response.code != Some(200) {
-        return None;
+    let code = response.code.ok_or(Failure::InvalidResponse)?;
+    if code != 200 {
+        return Err(Failure::Http(code));
     }
-    let body = &wire[n..];
+    parse_body(response.headers, &wire[n..]).ok_or(Failure::InvalidResponse)
+}
+
+fn parse_body(headers: &[httparse::Header<'_>], body: &[u8]) -> Option<String> {
     let mut framed = false;
     let mut chunked = false;
-    for h in response.headers.iter() {
+    for h in headers {
         if h.name.eq_ignore_ascii_case("content-length") {
             if framed || std::str::from_utf8(h.value).ok()?.parse::<usize>().ok()? != body.len() {
                 return None;
@@ -100,7 +126,8 @@ fn parse(wire: &[u8]) -> Option<String> {
     let text = message["content"].as_str()?.trim();
     (!text.is_empty()
         && text.len() <= 16384
-        && message["tool_calls"].is_null()
+        && (message["tool_calls"].is_null()
+            || message["tool_calls"].as_array().is_some_and(Vec::is_empty))
         && (message["role"].is_null() || message["role"] == "assistant"))
         .then(|| text.to_owned())
 }
@@ -110,10 +137,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reply_diagnostics_and_empty_tools() {
+        assert_eq!(
+            decode(b"HTTP/1.1 503 Test\r\n\r\n"),
+            Err(Failure::Http(503))
+        );
+        assert_eq!(decode(b""), Err(Failure::InvalidResponse));
+        assert_eq!(decode(&vec![0; MAX_WIRE + 1]), Err(Failure::TooLarge));
+        let reply = |tools: Value| {
+            let data = json!({"choices":[{"message":{"role":"assistant","content":"42","tool_calls":tools}}]});
+            decode(format!("HTTP/1.1 200 OK\r\n\r\n{data}").as_bytes())
+        };
+        assert_eq!(reply(json!([])), Ok("42".into()));
+        for tools in [json!([{}]), json!({}), json!("")] {
+            assert_eq!(reply(tools), Err(Failure::InvalidResponse));
+        }
+    }
+
+    #[test]
     fn model_response_is_bounded_and_complete() {
         let json = r#"{"choices":[{"message":{"role":"assistant","content":"hello"}}]}"#;
         let raw = |status, header: &str, body: &str| {
-            parse(format!("HTTP/1.1 {status} Test\r\n{header}\r\n\r\n{body}").as_bytes())
+            decode(format!("HTTP/1.1 {status} Test\r\n{header}\r\n\r\n{body}").as_bytes()).ok()
         };
         let length = format!("Content-Length: {}", json.len());
         let te = "Transfer-Encoding: chunked";

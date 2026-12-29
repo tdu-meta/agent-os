@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import select
 import subprocess
 import tempfile
 import threading
@@ -69,13 +70,15 @@ def server(handler, port=0):
 
 
 @contextmanager
-def host(folder, accounts, port, model):
+def host(folder, accounts, port, model, limit=10):
     env = dict(PORT='0', AGENT_OS_DB=str(folder / 'probe.db'),
                AGENT_OS_ACCOUNTS=json.dumps(accounts), AGENT_OS_MODEL_OWNER='first',
-               AGENT_OS_MODEL_PORT=str(port), AGENT_OS_MODEL_NAME=model)
+               AGENT_OS_MODEL_PORT=str(port), AGENT_OS_MODEL_NAME=model,
+               AGENT_OS_MODEL_TIMEOUT_SECS=str(limit))
     binary = ROOT / 'target/debug/agent-os-runtime'
     with subprocess.Popen([binary], cwd=folder, env=env, stdout=subprocess.PIPE) as proc:
         try:
+            check(select.select([proc.stdout], [], [], 15)[0], 'Host 启动超过 15 秒')
             match = re.search(rb'http://127[.]0[.]0[.]1:(\d+)\s', proc.stdout.readline())
             check(match, 'Host 启动失败')
             host_port = int(match[1])
@@ -129,7 +132,13 @@ def view(api, label, port):
         threading.Event().wait()
 
 
+def progress(a, b):
+    return ' · '.join(f"{name}={'已到' if value else '等待'}"
+                      for name, value in [('模型回答', a[2]), ('提醒 A', a[3]), ('提醒 B', b[3])])
+
+
 def run(args, folder, fixture):
+    print('1/2  模拟离线，预期首次请求返回 HTTP 503。正在保存问题和两个账号的提醒。', flush=True)
     fixture.bad_request = threading.Event()
     fixture.offline_seen = threading.Event()
     fixture.online = False
@@ -150,13 +159,22 @@ def run(args, folder, fixture):
                                             value=f'{kind}-{user}'))
         check(not fixture.bad_request.is_set(), '模型请求字段异常')
     fixture.online = True
-    with host(folder, accounts, args.port or fixture.server_port, args.model or 'fixture') as api:
-        deadline = time.monotonic() + (90 if args.port else 10)
+    port = args.port or fixture.server_port
+    limit = args.timeout or (240 if args.port else 10)
+    print(f'2/2  重启临时 Host，等待本地模型 {IP}:{port} 和提醒，最长 {limit} 秒。', flush=True)
+    with host(folder, accounts, port, args.model or 'fixture', limit) as api:
+        start = time.monotonic()
+        previous, report_at = None, 0
         while True:
             a, b = snapshot(api, 0), snapshot(api, 1)
+            elapsed = time.monotonic() - start
+            status = progress(a, b)
+            if status != previous or elapsed >= report_at:
+                print(f'[{elapsed:5.1f}s] {status}', flush=True)
+                previous, report_at = status, elapsed + 10
             if a[2] and a[3] and b[3]:
                 break
-            check(time.monotonic() < deadline, '未收到回传，请核对本地模型、端口与服务状态')
+            check(elapsed < limit, f'等待超过 {limit} 秒。{status}')
             time.sleep(.2)
         check((a[3], b[3]) == ('timer-0', 'timer-1'), '提醒错误')
         check(api(0, 'messages', message, 202) == dict(task=original['task'], duplicate=True),
@@ -175,8 +193,11 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, help='Explicit local inference port, no proxies')
     parser.add_argument('--model', help='Exact locally loaded model ID')
+    parser.add_argument('--timeout', type=int, help='Seconds to wait after restart (1-900, live default 240)')
     parser.add_argument('--view', type=int, help='Loopback read-only port for the synthetic session')
     args = parser.parse_args()
+    if args.timeout is not None and not 1 <= args.timeout <= 900:
+        parser.error('--timeout must be 1..900 seconds')
     if ((args.port is None) != (args.model is None) or
             any(p is not None and not 1 <= p <= 65535 for p in [args.port, args.view])
             or (args.model is not None and not args.model.strip())):
@@ -184,5 +205,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp, server(Fixture) as fixture:
         try:
             run(args, Path(tmp), fixture)
+        except RuntimeError as error:
+            raise SystemExit(f'M7 未完成。{error}') from None
         except KeyboardInterrupt:
             pass

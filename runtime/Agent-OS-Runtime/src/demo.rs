@@ -16,7 +16,7 @@ pub fn answer(question: &str) -> Option<&'static str> {
         _=>None
     }
 }
-fn items(notes: &str) -> Vec<String> {
+pub(super) fn items(notes: &str) -> Vec<String> {
     notes
         .lines()
         .map(|s| s.trim().trim_start_matches(['-', '*', '•', ' ']))

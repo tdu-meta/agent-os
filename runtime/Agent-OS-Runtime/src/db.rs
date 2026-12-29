@@ -259,7 +259,7 @@ pub(super) fn submit_inner(
             id,
             "Host",
             "dispatched",
-            "已进入同机 Worker 队列，主会话可继续接收消息",
+            "已进入 Worker 队列，主会话可继续接收消息",
             0,
         )?;
         queue(
@@ -318,6 +318,15 @@ fn recover(c: &Connection) -> Result<()> {
     flush_inner(&tx, now())?;
     tx.commit()
 }
+fn log_running(c: &Connection, job: &Job) -> Result<()> {
+    let text = if crate::compute::input(&job.input).is_some() {
+        "等待 Compute node 回传"
+    } else {
+        "同机 Worker 已接手"
+    };
+    log(c, job.id, "Worker", "running", text, 10)
+}
+
 pub fn claim(c: &Connection) -> Result<Option<Job>> {
     let tx = c.unchecked_transaction()?;
     let job = tx
@@ -334,7 +343,7 @@ pub fn claim(c: &Connection) -> Result<Option<Job>> {
         .optional()?;
     if let Some(ref j) = job {
         tx.execute("UPDATE tasks SET status='running' WHERE id=?1", [j.id])?;
-        log(&tx, j.id, "Worker", "running", "同机 Worker 已接手", 10)?;
+        log_running(&tx, j)?;
     }
     tx.commit()?;
     Ok(job)
@@ -351,7 +360,7 @@ pub fn claim_for(c: &Connection, owner: &str) -> Result<Option<Job>> {
         })
         .optional()?;
     if let Some(ref j) = job {
-        log(&tx, j.id, "Worker", "running", "同机 Worker 已接手", 10)?;
+        log_running(&tx, j)?;
     }
     tx.commit()?;
     Ok(job)
@@ -386,6 +395,23 @@ pub fn branch_progress(c: &Connection, id: i64, label: &str) -> Result<()> {
         params![id, now(), text],
     )?;
     Ok(())
+}
+
+pub fn compute_progress(c: &Connection, owner: Option<&str>, id: i64) -> Result<()> {
+    let tx = c.unchecked_transaction()?;
+    if let Some(uid) = owner {
+        if !running_for(&tx, uid, id)? {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+    }
+    tx.execute(
+        "INSERT INTO events(session,task,at,role,stage,text,progress)
+      SELECT session,id,?2,'Worker','progress','Compute node 正在整理待办',50 FROM tasks
+      WHERE id=?1 AND kind='dispatch' AND status='running'
+      AND NOT EXISTS(SELECT 1 FROM events WHERE task=?1 AND stage='progress')",
+        params![id, now()],
+    )?;
+    tx.commit()
 }
 
 pub fn progress(c: &Connection, id: i64) -> Result<()> {

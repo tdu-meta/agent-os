@@ -1,0 +1,49 @@
+Agent OS / CoS 8 / 2026-12-28 Pacific
+Parent a3b1e3e58c2c09a0cf2593aed048d9fc0915a909
+Base tree cb1218d4e1886ba196cb6abae6d3e17f8b32ad2c (58 verified blobs)
+
+M4 workbench version 7 superseded version 6 during dispatch.
+The owner marked all three checks passed and reported the phone/Tailscale/SSH
+local forwarding setup. No independent physical device access by CoS.
+M6 unblocked. Compute client and M7 restart test delegated in parallel.
+CoS integrated the Rust Host, transport tests and demo. The M7 preparation
+has no ready slot. Its completion and test signals did not advance the graph.
+
+Linux x86_64, local loopback, synthetic inputs and temporary SQLite only.
+From runtime/Agent-OS-Runtime: cargo fmt --check, cargo build --locked --offline,
+cargo test --locked --offline, cargo test --locked --offline --test compute.
+All exited zero. 44 Rust tests including the following new coverage.
+rustc 1.90.0 (1159e78c4 2025-09-14)
+cargo 1.90.0 (840b83a10 2025-07-30)
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+test single_user_worker_is_exclusive_and_cannot_redirect_reply ... ok
+test compute_reconnects_and_checks_payload_before_cache_reuse ... ok
+test lost_link_after_progress_returns_once_to_owner ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.97s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.21s
+test restart_preserves_each_delivery_and_its_session_resources ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.63s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.82s
+
+From root: bash verify.sh exited zero (50 Python checks, 7 Node checks).
+node checks/m4.mjs --binary <debug-binary> passed 8/8 with two VM clients.
+M7 static preflight still flags model, memory retrieval and scheduled jobs.
+The new test covers two authenticated users, same session title and request ID,
+replay after restart and private resource metadata, not actual job execution.
+
+Local smoke runs (no Tailscale device or SSH connection):
+- bash run-m6.sh host + bash run-m6.sh compute via private local stdin.
+  Worker terminated after progress, fresh worker connected, online changed
+  false -> true -> false -> true, 2 registrations, one progress and delivery.
+  SIGINT removed the temporary Host database and pairing file.
+- A local TCP relay simulated a broken link after progress while both processes
+  stayed alive. A different forwarded port initially returned 403 as expected.
+  The single-machine test normalized the Host header to the actual Host port,
+  then closed both sockets before waiting for the relay to drain. Redial after
+  a 1.1s interruption restored the task with 2 registrations and this history:
+  submitted registered dispatched ack running progress returned callback_queued delivered
+  Physical test uses identical port 18788 on both machines. See M6.md.
+
+Remaining: real Host and Compute over Tailscale, disconnect/reconnect and
+one result observed in the original session. M6 and M7 are not accepted.
+No guarantee of exactly-once external effects. The demo has no side effects.

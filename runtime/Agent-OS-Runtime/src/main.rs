@@ -1,4 +1,6 @@
 mod auth;
+mod compute;
+mod compute_client;
 mod db;
 mod demo;
 mod owned;
@@ -41,6 +43,7 @@ struct Host {
     work: watch::Sender<()>,
     port: u16,
     accounts: Option<Arc<auth::Accounts>>,
+    compute: Option<Arc<compute::Hub>>,
 }
 impl Host {
     fn notify(&self) {
@@ -152,13 +155,17 @@ async fn worker_loop(host: Host, subject: Subject) {
         };
         let id = job.id;
         host.notify();
-        let result = match timeout(
-            Duration::from_secs(40),
-            parallel::execute(&host, job, subject.clone()),
-        )
+        let remote = compute::input(&job.input).is_some();
+        let result = match timeout(Duration::from_secs(40), async {
+            match compute::input(&job.input) {
+                Some(text) => compute::execute(&host, &subject, id, text).await,
+                None => parallel::execute(&host, job, subject.clone()).await,
+            }
+        })
         .await
         {
             Ok(r) => r,
+            Err(_) if remote => Err("Compute 等待超时，已停止接收该任务的回传。".into()),
             Err(_) => Err("Worker 超时，已停止该进程。".into()),
         };
         loop {
@@ -282,6 +289,12 @@ async fn send(
             StatusCode::BAD_REQUEST,
             "请检查会话、消息、发送类型和 request_id。",
         ));
+    }
+    if input.kind == "dispatch"
+        && compute::input(&input.text).is_some()
+        && compute::for_actor(&host, &actor).is_none()
+    {
+        return Err((StatusCode::FORBIDDEN, "未配置当前用户的 Compute node"));
     }
     if input.kind == "dispatch"
         && parallel::parse(&input.text)
@@ -412,6 +425,10 @@ async fn local_only(State(host): State<Host>, mut req: Request, next: Next) -> R
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // The worker endpoint has its own credential. It never gets a Subject.
+    if req.uri().path() == "/compute" {
+        return next.run(req).await;
+    }
     let subject = match &host.accounts {
         Some(accounts) => match accounts.authenticate(headers) {
             Some(uid) => Subject(Some(uid)),
@@ -437,6 +454,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let port = listener.local_addr()?.port();
     let accounts = auth::Accounts::load()?.map(Arc::new);
+    let compute = compute::Hub::load(accounts.as_deref())?;
     let path = match accounts {
         Some(_) => std::env::var("AGENT_OS_DB")
             .ok()
@@ -470,6 +488,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         changed: watch::channel(0).0,
         work: watch::channel(()).0,
         accounts,
+        compute,
         port,
     };
     for subject in subjects {
@@ -481,10 +500,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             "/",
             get(|| async { Html(include_str!("../web/index.html")) }),
         )
-        .route(
-            "/api/health",
-            get(|| async { Json(json!({"ok":true,"model":false,"worker":"local-demo"})) }),
-        )
+        .route("/api/health", get(compute::health))
         .route(
             "/api/resources",
             get(resource_api::get).post(resource_api::put),
@@ -494,6 +510,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/sessions", get(sessions))
         .route("/api/messages", post(send))
         .route("/api/events", get(history))
+        .route("/compute", get(compute::connect))
         .route("/ws", get(websocket))
         .layer(DefaultBodyLimit::max(65536))
         .layer(middleware::from_fn_with_state(host.clone(), local_only))
@@ -502,8 +519,21 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, app).await?;
     Ok(())
 }
+fn compute_token() -> Result<Option<String>, &'static str> {
+    match std::env::var("AGENT_OS_COMPUTE_TOKEN") {
+        Ok(t) if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(Some(t)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        _ => Err("Invalid AGENT_OS_COMPUTE_TOKEN"),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = std::env::args().nth(1);
+    if arg.as_deref() == Some("--compute") {
+        let port = std::env::var("PORT")?.parse::<u16>()?;
+        let token = compute_token()?.ok_or("Compute requires AGENT_OS_COMPUTE_TOKEN")?;
+        return compute_client::run(port, &token);
+    }
     if matches!(arg.as_deref(), Some("--worker" | "--guarded-worker")) {
         if arg.as_deref() == Some("--guarded-worker") {
             worker_guard::restrict()?;

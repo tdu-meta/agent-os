@@ -428,3 +428,56 @@ fn parallel_demo_cannot_bypass_multiuser_slots() {
         assert_eq!(h.request(token, "/api/sessions", None, 200), json!([]));
     }
 }
+
+#[test]
+fn restart_preserves_each_delivery_and_its_session_resources() {
+    let h = Host::new();
+    let kinds = ["memory", "artifact", "job"];
+    let mut snapshots = Vec::new();
+    for (token, note) in [(ALICE, "alpha-only"), (BOB, "beta-only")] {
+        let task = dispatch(&h, token, note)["task"].as_i64().unwrap();
+        let mut ws = h.ws(token, 0).unwrap();
+        let mut history = Vec::new();
+        for _ in 0..24 {
+            let row = read_event(&mut ws);
+            assert_eq!(row["task"], task);
+            assert_eq!(row["session"], "main");
+            let delivered = row["stage"] == "delivered";
+            history.push(row);
+            if delivered {
+                break;
+            }
+        }
+        let result = history.last().unwrap();
+        assert_eq!(result["stage"], "delivered");
+        assert!(result["text"].as_str().unwrap().contains(note));
+        // Same keys and request ID for both users. Tie metadata to the
+        // actual delivery, so a swapped history or binding cannot pass.
+        for kind in kinds {
+            let value = format!("{kind}:{task}:{}", result["seq"]);
+            let body = json!({"session":"main","kind":kind,"name":"latest","value":value});
+            h.request(token, "/api/resources", Some(body), 200);
+        }
+        snapshots.push((token, note, task, history));
+    }
+    let h = h.restart_two_users();
+    for (token, note, task, history) in snapshots {
+        let retry = dispatch(&h, token, note);
+        assert_eq!(retry["task"], task);
+        assert_eq!(retry["duplicate"], true);
+        let mut ws = h.ws(token, 0).unwrap();
+        for expected in &history {
+            assert_eq!(&read_event(&mut ws), expected);
+        }
+        let rows = h.request(token, "/api/events?session=main", None, 200);
+        assert_eq!(rows, json!(history));
+        let seq = &history.last().unwrap()["seq"];
+        for kind in kinds {
+            let url = format!("/api/resources?session=main&kind={kind}&name=latest");
+            assert_eq!(
+                h.request(token, &url, None, 200)["value"],
+                format!("{kind}:{task}:{seq}")
+            );
+        }
+    }
+}

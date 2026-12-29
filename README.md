@@ -56,3 +56,7 @@ r3 基线的 Rust 共 29 项，其中 4 项是多用户真实进程测试，覆�
 运行进程级回归测试。两项测试都使用一次性数据库和真实子进程。
 
     (cd runtime/Agent-OS-Runtime && cargo test --locked --test fanout -- --nocapture)
+
+## M6 跨节点回传
+
+[双机验证步骤](M6.md)使用独立端口 18788 和临时库。两端通过 Tailscale 上的 SSH 本地转发连接。仅首行为 `/compute` 的显式派发发给已配对的节点。单机回归可运行 `(cd runtime/Agent-OS-Runtime && cargo test --locked --test compute)`。

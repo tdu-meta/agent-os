@@ -6,6 +6,9 @@ COS='cos-agent-os'
 CONTROL='cos-dispatch-control'
 SID=dict(zip(('M1','M2','M3','M4','M5','M6','M7'),('s0','s3','s4','s1','s2','s5','s6')))
 DEPS={'M1':[],'M2':['M1'],'M3':['M2'],'M4':['M3'],'M5':['M3'],'M6':['M4','M5'],'M7':['M6']}
+SID.update(M8='s7', M9='s8', M10='s9', M11='s10', M12='s11')
+DEPS.update(M8=['M7'], M9=['M7'], M10=['M8','M9'], M11=['M8','M9'], M12=['M10','M11'])
+
 def plan(rows):
     accepted=set(); result={}
     for m,sid in SID.items():
@@ -15,7 +18,7 @@ def plan(rows):
         if row['status']=='已暂停': state='paused'
         elif missing: state='prep-only'
         elif row['status']=='已通过':
-            if row['checks'] and len(row['checks'])==len(row['done']) and all(row['done']) and row['issue'].strip():
+            if row['checks'] and len(row['checks'])==len(row['done']) and all(x is True for x in row['done']) and row['issue'].strip():
                 accepted.add(m); state='accepted'
             else: state='review-evidence'
         else: state='ready'
@@ -142,7 +145,7 @@ def main():
         state.update(lease=lease,until=now()+55*60000,sequence=state['sequence']+1)
         checkpoint('本轮执行中 · '+str(state['sequence'])+'\n'+state.get('summary',''))
         print(json.dumps(dict(graph=graph,control=state),ensure_ascii=False));return
-    assert op in ('renew','assign','finish','accept','event')
+    assert op in ('renew','assign','finish','accept','event','handoff')
     lease=sys.argv[2]
     assert lease and state['lease']==lease and state['until']>now(),'inactive lease'
     if op=='renew':
@@ -182,6 +185,18 @@ def main():
         if state.get('flow'):
             dispatch(dict(id=f"validation:{m}:{row['v']}",kind='validation',milestone=m,version=row['v']))
         print('ACCEPTED',m);return
+    # A foreground implementation can explicitly transfer pending actions
+    # to the event worker. Never silently drop work or mark a slot as done.
+    if op=='handoff':
+        flow=state.get('flow',{})
+        todo=pending(flow)
+        assert todo and todo==payload['pending'] and flow['versions']==versions(a)
+        assert valid_source(payload['source']) and payload['summary'].strip()
+        assert state['until']>now()
+        state.update(lease='',until=0,summary=payload['summary'],source=payload['source'])
+        checkpoint('第 '+str(state['sequence'])+' 轮 · 交接给事件调度器\n'+
+                   state['summary']+'\n待处理 '+'、'.join(todo))
+        print(json.dumps(dict(pending=todo)));return
     def require_drained(snapshot):
         if op!='finish' or not state.get('flow') or snapshot[COS]['status']=='已暂停':return
         flow=state['flow']

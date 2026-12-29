@@ -1,0 +1,31 @@
+Agent OS / M8–M9 / 2026-12-29 PT
+Parent 198c56de113ee95ff963f396f9f583f4c8b863fc
+Environment Linux x86_64, Rust 1.90.0, Python 3.12, Node 24. Synthetic owners, loopback only.
+Private workbench source e0cc6592f7fad8c740197b2476bfc9e0d8d08b3e, Harness board r139.
+
+bash verify.sh: PASS (19 CoS tests, existing M2–M7 checks including 7 Node tests).
+cargo fmt --check: PASS. cargo test --locked: 50 passed, 0 failed, 0 ignored.
+python3 checks/m7_live.py: PASS with fixture only, no paid or user inference.
+bash verify-harness.sh: PASS with openai 3.76.1 and httpx2 2.18.4.
+
+M8 / checks/test_m8.py and checks/test_m8_bridge.py, 8 passed, none skipped.
+- Real Rust Host with a synthetic Python node and official SDK in-memory transport.
+  One user turn, two model requests, one approved addition, one delivery and
+  checkpoint revision 1. Duplicate submit produced no second call. Other user
+  refused as model owner and saw no response.
+- Default deny tools, malformed args / repeated call ID, bounded steps, fresh
+  context, incomplete output, provider errors, no retries, timeout and cancellation.
+- CLI fails closed on absent metering opt-in or unconfigured Muse.
+M9 / checks/test_m9_storage.py (7 passed) and checks/test_m9_live.py (1 passed).
+- SQLite rollback, concurrent CAS, idempotent replay, text limits and task ownership.
+- Real Host reloads committed session note, review.md and per-user memory after
+  original model and Host stop. In-flight edits excluded. Duplicate delivery
+  suppressed, two users with same public session name remain isolated.
+CoS / separate DAG and workbench checks
+- Compared all 12 session IDs and dependencies. UI typecheck and build passed.
+  Mocked candidates and wake URL exercised for s7 through s11, s12 rejected.
+  Existing 75 rows unchanged by insert-only rollout. PR wake-up measured separately.
+Limits: no cloud model requests, no model credentials or user data, no Mac or
+Tailscale device access. Harness process contract tested with fixture only.
+Live per-user routing, metering protection across crashes, Muse, actual cross-node
+and cross-device runs remain outside this test result. No automatic memory mining.

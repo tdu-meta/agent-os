@@ -162,14 +162,91 @@ fn only_explicit_model_requests_can_be_resumed_by_their_owner() {
     let historical = submit("ask");
     assert!(next_model(&c, "alice").unwrap().is_none());
     let task = submit("model");
-    assert_eq!(next_model(&c, "alice").unwrap().unwrap().id, task);
+    let turn = next_model(&c, "alice").unwrap().unwrap();
+    assert_eq!(turn.id, task);
     assert!(next_model(&c, "bob").unwrap().is_none());
-    assert!(model_answer(&c, "bob", task, "wrong").is_err());
-    assert!(model_answer(&c, "alice", historical, "wrong").is_err());
-    model_answer(&c, "alice", task, "right").unwrap();
-    assert!(model_answer(&c, "alice", task, "late").is_err());
+    assert!(model_answer(&c, "bob", &turn, "wrong").is_err());
+    let other = ModelTurn {
+        id: historical,
+        ..turn.clone()
+    };
+    assert!(model_answer(&c, "alice", &other, "wrong").is_err());
+    model_answer(&c, "alice", &turn, "right").unwrap();
+    assert!(model_answer(&c, "alice", &turn, "late").is_err());
     assert!(next_model(&c, "alice").unwrap().is_none());
     let events = a.events(&c, "main", 0).unwrap();
     assert_eq!(events.iter().filter(|e| e.stage == "answer").count(), 1);
     assert_eq!(events.last().unwrap().text, "right");
+}
+
+#[test]
+fn checkpoint_and_reply_are_atomic_and_idempotent() -> Result<()> {
+    let db = Db::open_owned(":memory:", &accounts())?;
+    let c = db.0.lock().unwrap();
+    let bob = Principal::from_verified(&c, "bob")?;
+    let submit = |key: &str| {
+        bob.submit(
+            &c,
+            Input {
+                session: "main".into(),
+                request_id: key.into(),
+                kind: "model".into(),
+                text: "question".into(),
+                hold_ms: 0,
+            },
+        )
+    };
+    submit("one")?;
+    crate::resources::put(&c, "bob", "main", "artifact", "review.md", "initial")?;
+    let first = next_model(&c, "bob")?.unwrap();
+    let latest = || {
+        crate::checkpoint::latest(&c, "bob", "main")
+            .unwrap()
+            .unwrap()
+    };
+    let answers = || {
+        bob.events(&c, "main", 0)
+            .unwrap()
+            .iter()
+            .filter(|e| e.stage == "answer")
+            .count()
+    };
+    // A failure after saving the checkpoint must roll back the entire turn.
+    c.execute_batch(
+        "CREATE TEMP TRIGGER fail_queue BEFORE INSERT ON replies
+         BEGIN SELECT RAISE(ABORT, 'queue failed'); END;",
+    )?;
+    assert!(model_answer(&c, "bob", &first, "one").is_err());
+    assert_eq!(latest().revision, 0);
+    assert_eq!(next_model(&c, "bob")?.unwrap().id, first.id);
+    assert_eq!(answers(), 0);
+    c.execute_batch("DROP TRIGGER fail_queue;")?;
+
+    crate::resources::put(&c, "bob", "main", "artifact", "review.md", "edited")?;
+    model_answer(&c, "bob", &first, "one")?;
+    assert_eq!(latest().review_md.as_deref(), Some("initial"));
+    assert_eq!(answers(), 1);
+
+    submit("two")?;
+    let second = next_model(&c, "bob")?.unwrap();
+    let stale = ModelTurn {
+        base: 0,
+        ..second.clone()
+    };
+    assert!(model_answer(&c, "bob", &stale, "stale").is_err());
+    assert_eq!(latest().revision, 1);
+    model_answer(&c, "bob", &second, "two")?;
+    model_answer(&c, "bob", &first, "one")?;
+    assert!(model_answer(&c, "alice", &first, "one").is_err());
+    assert!(model_answer(&c, "bob", &first, "changed").is_err());
+    assert_eq!(answers(), 2);
+    assert_eq!(latest().review_md.as_deref(), Some("edited"));
+
+    submit("three")?;
+    let third = next_model(&c, "bob")?.unwrap();
+    assert!(third.review_md.is_none());
+    model_answer(&c, "bob", &third, "three")?;
+    assert_eq!(latest().revision, 3);
+    assert_eq!(latest().review_md.as_deref(), Some("edited"));
+    Ok(())
 }

@@ -131,6 +131,7 @@ impl Db {
             return Err(rusqlite::Error::InvalidQuery);
         }
         crate::resources::init(&tx)?;
+        tx.execute_batch(include_str!("checkpoint_sql/schema.sql"))?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS scheduled_jobs (
             task INTEGER PRIMARY KEY REFERENCES tasks(id), due INTEGER NOT NULL
@@ -632,25 +633,66 @@ pub fn sessions(c: &Connection) -> Result<Vec<String>> {
     rows.collect()
 }
 
-// Only messages explicitly submitted to this provider are eligible. Never send
-// historical "ask" messages or session metadata when the provider comes online.
-pub fn next_model(c: &Connection, owner: &str) -> Result<Option<Job>> {
-    c.query_row(
-        "SELECT id,body FROM owned_tasks WHERE owner_id=?1 AND kind='model'
-        AND status='waiting_model' ORDER BY id LIMIT 1",
-        [owner],
-        |r| {
-            Ok(Job {
-                id: r.get(0)?,
-                input: r.get(1)?,
-            })
-        },
-    )
-    .optional()
+// Bind the turn to the authenticated session and its revision before inference.
+// Edits made while a request is in flight belong to the next turn.
+#[derive(Clone)]
+pub struct ModelTurn {
+    pub id: i64,
+    pub input: String,
+    session: String,
+    base: i64,
+    session_note: Option<String>,
+    review_md: Option<String>,
 }
 
-pub fn model_answer(c: &Connection, owner: &str, id: i64, body: &str) -> Result<()> {
+pub fn next_model(c: &Connection, owner: &str) -> Result<Option<ModelTurn>> {
+    let Some((id, input, session)) = c
+        .query_row(
+            "SELECT id,body,public_name FROM owned_tasks WHERE owner_id=?1 AND kind='model'
+        AND status='waiting_model' ORDER BY id LIMIT 1",
+            [owner],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let previous =
+        crate::checkpoint::latest(c, owner, &session)?.ok_or(rusqlite::Error::InvalidQuery)?;
+    // Persist only changed text. SQL NULL retains the preceding revision's value.
+    let delta = |kind, name, old: Option<String>| {
+        let current = crate::resources::get(c, owner, &session, kind, name)?;
+        Ok::<_, rusqlite::Error>(current.filter(|value| Some(value) != old.as_ref()))
+    };
+    Ok(Some(ModelTurn {
+        id,
+        input,
+        base: previous.revision,
+        session_note: delta("memory", "session.md", previous.session_note)?,
+        review_md: delta("artifact", "review.md", previous.review_md)?,
+        session,
+    }))
+}
+
+pub fn model_answer(c: &Connection, owner: &str, turn: &ModelTurn, body: &str) -> Result<()> {
     let tx = c.unchecked_transaction()?;
+    let id = turn.id;
+    let values = params![
+        owner,
+        turn.session,
+        id,
+        turn.base,
+        body,
+        turn.session_note,
+        turn.review_md
+    ];
+    if tx.execute(include_str!("checkpoint_sql/save.sql"), values)? == 0 {
+        // Only an exact replay succeeds. It must never enqueue a second answer.
+        tx.query_row(include_str!("checkpoint_sql/verify.sql"), values, |r| {
+            r.get::<_, i64>(0)
+        })?;
+        return tx.commit();
+    }
     if tx.execute(
         "UPDATE tasks SET status='replying' WHERE id=?1 AND kind='model'
         AND status='waiting_model' AND id IN (SELECT id FROM owned_tasks WHERE owner_id=?2)",

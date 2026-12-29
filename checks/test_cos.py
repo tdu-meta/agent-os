@@ -94,6 +94,15 @@ class DispatchRound(unittest.TestCase):
    event(id="test",kind="tests_passed",milestone="M1",attempt=2)
    payload.write_text(json.dumps(dict(milestone="M1",v=2,checks=["evidence"],proof=["test"],environment="local",revision=source)))
    self.assertIn("implement:M2",call('accept',lease,str(payload)))
+   transfer=dict(source=source,summary="test",pending=["implement:M8"])
+   payload.write_text(json.dumps(transfer))
+   with self.assertRaises(AssertionError):call('handoff',lease,str(payload))
+   transfer["pending"]=["implement:M2"]
+   payload.write_text(json.dumps(transfer))
+   call('handoff',lease,str(payload))
+   self.assertEqual(json.loads(call('status'))['recovery'],['unfinished'])
+   lease=json.loads(call('claim'))['control']['lease']
+   self.assertEqual(event(id="resume",kind="resume",milestone="M2")["pending"],["implement:M2"])
    event(id="wait2",kind="wait",milestone="M2",attempt=1,reason="device")
    payload.write_text(json.dumps(body))
    call('finish',lease,str(payload))

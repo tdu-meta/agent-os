@@ -66,3 +66,13 @@ r3 基线的 Rust 共 29 项，其中 4 项是多用户真实进程测试，覆�
 ## M7 本地模型、会话资源和定时提醒
 
 [复验步骤](M7.md)使用独立临时库和两个合成账号。默认仅用本机模拟模型，真实本地推理需显式选择。构建后运行 `python3 checks/m7_live.py`。
+
+## M8–M12 · 自建 Harness
+
+[开发计划与逐项验收](HARNESS.md) · [工作台依赖图](https://agent-os-lab.tfang-du.chatgpt.site/#milestones) · [原始草图](https://agent-os-sketchroom.tfang-du.chatgpt.site/?board=e580911a-a0b8-4cd3-8346-63a6c8294137)
+
+[M8](M8.md) 使用节点侧 Python Harness 和模型 SDK，[M9](M9.md) 由 Rust Host 持久化会话检查点及个人记忆。准备好 Rust 工具链和 Python 3.11+ 后，可在独立虚拟环境复验。测试不需要 API 密钥。
+
+    python3 -m pip install -r harness/requirements.txt
+    bash verify.sh
+    bash verify-harness.sh

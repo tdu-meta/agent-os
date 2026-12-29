@@ -1,4 +1,5 @@
 mod auth;
+mod checkpoint;
 mod compute;
 mod compute_client;
 mod db;
@@ -519,6 +520,8 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             "/api/resources",
             get(resource_api::get).post(resource_api::put),
         )
+        .route("/api/checkpoint", get(checkpoint::get))
+        .route("/api/personal-memory", post(checkpoint::update_memory))
         .route("/api/me", get(me))
         .route("/api/admin/users", get(list_users))
         .route("/api/sessions", get(sessions))

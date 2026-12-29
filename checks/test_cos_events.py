@@ -58,8 +58,33 @@ class EventDispatch(unittest.TestCase):
         self.accept("M6")
         self.send("validation", "M6", "implement:M7")
         self.accept("M7")
-        self.send("validation", "M7")
+        self.send("validation", "M7", "implement:M8", "implement:M9")
         self.send("resume", "M7")
+
+    def test_harness_graph(self):
+        self.join("M4", "M5")
+        for first, last, successors in (("M9", "M8", ["implement:M10", "implement:M11"]),
+                                         ("M10", "M11", ["implement:M12"])):
+            self.accept(first)
+            self.send("validation", first)
+            self.assertEqual(pending(self.state), ["implement:" + last])
+            self.accept(last)
+            self.send("validation", last, *successors)
+            self.assertEqual(pending(self.state), successors)
+        self.accept("M12")
+        self.send("validation", "M12")
+        self.assertEqual(recoveries(self.rows, dict(flow=self.state)), [])
+
+    def test_old_workbench_sees_only_new_milestones(self):
+        for n in range(4, 8):
+            self.accept(f"M{n}")
+        old = {f"M{n}": 2 for n in range(1, 8)}
+        self.state = {"versions": old, "seen": ["original"]}
+        self.assertEqual(recoveries(self.rows, dict(flow=self.state)), ["validation"])
+        self.send("resume", "M8", "implement:M8", "implement:M9", key="install")
+        self.send("resume", "M8", key="install")
+        self.assertEqual(pending(self.state), ["implement:M8", "implement:M9"])
+        self.assertEqual(recoveries(self.rows, dict(flow=self.state)), ["unfinished"])
 
     def test_join_when_m4_is_accepted_first(self):
         self.join("M4", "M5")

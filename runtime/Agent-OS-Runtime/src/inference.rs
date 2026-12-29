@@ -72,7 +72,7 @@ impl Local {
                             let owner = self.owner.clone();
                             if host
                                 .db
-                                .call(move |c| db::model_answer(c, &owner, job.id, &answer))
+                                .call(move |c| db::model_answer(c, &owner, &job, &answer))
                                 .await
                                 .is_ok()
                             {

@@ -42,7 +42,7 @@ Main Chat 创建 Reviewer，只传给它任务所需的笔记和规则。两个�
 - 两个客户端关闭时，结果唤醒父会话一次，重复消息不重复投递。
 - 空闲子会话可直接接收追问，根深度为 0，深度为 2 的会话可回复但不能再创建子会话。
 
-[工作台验证卡](https://agent-os-lab.tfang-du.chatgpt.site/#s9)
+[工作台验证卡](https://agent-os-lab.tfang-du.chatgpt.site/#s9) · [实现与复验](M10.md)
 
 ## M11 · 切换节点与模型
 
@@ -52,7 +52,7 @@ Main Chat 创建 Reviewer，只传给它任务所需的笔记和规则。两个�
 - 停止原容器后，从新节点读取 Host 的 review.md，保持同一会话 ID 和规则。
 - 在同一节点切换模型并验证上下文，明确区分模拟与真实 SDK，缺少授权时明确报错且不静默回退。
 
-[工作台验证卡](https://agent-os-lab.tfang-du.chatgpt.site/#s10)
+[工作台验证卡](https://agent-os-lab.tfang-du.chatgpt.site/#s10) · [实现与复验](M11.md)
 
 ## M12 · 交互界面与端到端验收
 
@@ -62,7 +62,7 @@ Main Chat 创建 Reviewer，只传给它任务所需的笔记和规则。两个�
 - Mac 可打开同一 Reviewer 和 review.md，主会话只收到一次汇总，能追问缺少负责人的事项。
 - 使用实际账号授权的模型和真实节点完成三轮接续，沿用原规则列出未完成编号，记录跨端实测证据。
 
-[工作台验证卡](https://agent-os-lab.tfang-du.chatgpt.site/#s11)
+[工作台验证卡](https://agent-os-lab.tfang-du.chatgpt.site/#s11) · [实现与复验](M12.md)
 
 ## 验证边界
 

@@ -1,0 +1,32 @@
+Agent OS / CoS round 14
+Parent bb51b29a35f09d0f7d9d58e4a8faa41e53ff9e7c
+Linux x86_64, Rust 1.90.0. Disposable SQLite, synthetic accounts, loopback fixtures.
+
+bash verify.sh passed, including 19 scheduler tests.
+cargo fmt --check passed. cargo test --locked passed 51 tests (0 failed, 0 ignored).
+bash verify-harness.sh passed, including the SDK mock, storage, child sessions,
+node handoff, Docker command tests, and two simulated UI clients.
+python3 checks/m7_live.py passed against the synthetic responder after an HTTP 503.
+node checks/m4.mjs with the Rust binary passed 8 tests, including client replay.
+
+M10 / checks/test_m10_live.py and checks/test_harness_events.py
+Real Host, no UI subscriber during execution. One child_wake and one child_result
+after replay and restart. Same-name sessions remain distinct across two accounts.
+Direct follow-up, depth limit 2 (root 0), transaction rollback, authenticated event
+waiting and cancellation verified. Late reply discarded. The wake goes to the
+parent delivery queue and does not invoke another model.
+
+M11 / checks/test_m11_live.py
+Switched placement while A was busy. Removed A, restarted the real Host, dropped
+staged copies only from the temporary DB and read review.md and rules on B.
+Changed model on B. A missing route fails explicitly. Models and nodes simulated.
+checks/test_m11_docker.py passed three tests, including a full probe with a real Host
+and a Python subprocess in place of Docker. Launcher syntax checked. No local Docker daemon or Mac here. Real container handoff pending.
+See M11.md for the separate opt-in verification.
+
+M12 / checks/test_m12.mjs (preparation only)
+Two simulated DOM clients ran the page scripts against a real Host and synthetic
+model endpoint. Delegation, disconnect, resume, explicit review.md save, context
+transfer and cancellation tested. No physical phone, Mac or Tailscale verification.
+Live paid GPT and Muse not tested. Muse is not yet configured. No production
+credentials or user data used in the runtime tests. No upstream cancellation guarantee.

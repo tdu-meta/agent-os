@@ -132,6 +132,8 @@ impl Db {
         }
         crate::resources::init(&tx)?;
         tx.execute_batch(include_str!("checkpoint_sql/schema.sql"))?;
+        crate::children::init(&tx)?;
+        crate::placement::init(&tx)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS scheduled_jobs (
             task INTEGER PRIMARY KEY REFERENCES tasks(id), due INTEGER NOT NULL
@@ -262,6 +264,9 @@ pub(super) fn submit_inner(
         ],
     )?;
     let id = tx.last_insert_rowid();
+    if owner.is_some() && input.kind == "model" {
+        crate::placement::snapshot(&tx, id)?;
+    }
     log(&tx, id, "User", "submitted", &input.text, 0)?;
     if input.kind == "dispatch" {
         log(&tx, id, "Host", "registered", "已登记任务和原会话", 0)?;
@@ -674,6 +679,33 @@ pub fn next_model(c: &Connection, owner: &str) -> Result<Option<ModelTurn>> {
     }))
 }
 
+// Linearize cancellation with checkpoint commit. An in-flight provider may
+// already have received input, but its late reply can no longer be committed.
+pub fn cancel_model(c: &Connection, owner: &str, session: &str, id: i64) -> Result<bool> {
+    let tx = c.unchecked_transaction()?;
+    if tx.execute(
+        "UPDATE tasks SET status='cancelled'
+      WHERE id=?3 AND kind='model' AND status='waiting_model' AND EXISTS
+      (SELECT 1 FROM owned_tasks WHERE owner_id=?1 AND public_name=?2 AND id=?3)",
+        params![owner, session, id],
+    )? != 1
+    {
+        return Ok(false);
+    }
+    log(
+        &tx,
+        id,
+        "Host",
+        "cancelled",
+        "任务已取消，迟到的结果将被丢弃",
+        100,
+    )?;
+    crate::children::return_cancelled(&tx, owner, id)?;
+    flush_for(&tx, now(), Some(owner))?;
+    tx.commit()?;
+    Ok(true)
+}
+
 pub fn model_answer(c: &Connection, owner: &str, turn: &ModelTurn, body: &str) -> Result<()> {
     let tx = c.unchecked_transaction()?;
     let id = turn.id;
@@ -687,6 +719,15 @@ pub fn model_answer(c: &Connection, owner: &str, turn: &ModelTurn, body: &str) -
         turn.review_md
     ];
     if tx.execute(include_str!("checkpoint_sql/save.sql"), values)? == 0 {
+        // Cancellation won the race. Discard the late result without retrying.
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM owned_tasks WHERE owner_id=?1 AND public_name=?2
+             AND id=?3 AND kind='model' AND status='cancelled')",
+            params![owner, turn.session, id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return tx.commit();
+        }
         // Only an exact replay succeeds. It must never enqueue a second answer.
         tx.query_row(include_str!("checkpoint_sql/verify.sql"), values, |r| {
             r.get::<_, i64>(0)
@@ -703,6 +744,7 @@ pub fn model_answer(c: &Connection, owner: &str, turn: &ModelTurn, body: &str) -
     }
     log(&tx, id, "Talker", "answer_queued", "本地模型已返回", 0)?;
     queue(&tx, id, "answer", body, now())?;
+    crate::children::return_answer(&tx, owner, id, body)?;
     flush_for(&tx, now(), Some(owner))?;
     tx.commit()
 }

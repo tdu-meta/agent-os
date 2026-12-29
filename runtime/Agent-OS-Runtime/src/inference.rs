@@ -5,8 +5,8 @@ use tokio::time::sleep;
 
 pub struct Local {
     pub owner: String,
-    port: u16,
-    name: String,
+    pub(crate) port: u16,
+    pub(crate) name: String,
     timeout: Duration,
 }
 
@@ -57,17 +57,24 @@ impl Local {
         let mut delay = 1;
         loop {
             let owner = self.owner.clone();
-            match host.db.call(move |c| db::next_model(c, &owner)).await {
+            match host
+                .db
+                .call(move |c| crate::placement::next(c, &owner))
+                .await
+            {
                 Ok(None) => {
                     if wake.changed().await.is_err() {
                         return;
                     }
                     continue;
                 }
-                Ok(Some(job)) => {
-                    match crate::model::answer(self.port, &self.name, &job.input, self.timeout)
-                        .await
-                    {
+                Ok(Some(req)) => {
+                    let job = req.job;
+                    match if req.port == 0 {
+                        Err(crate::model::Failure::Connection)
+                    } else {
+                        crate::model::answer(req.port, &req.model, &req.prompt, self.timeout).await
+                    } {
                         Ok(answer) => {
                             let owner = self.owner.clone();
                             if host
@@ -81,6 +88,19 @@ impl Local {
                                 continue;
                             }
                             eprintln!("本地模型已响应，但写入失败，将重试");
+                        }
+                        Err(_) if !req.legacy => {
+                            let owner = self.owner.clone();
+                            let id = job.id;
+                            if host
+                                .db
+                                .call(move |c| crate::placement::fail(c, &owner, id))
+                                .await
+                                .is_ok()
+                            {
+                                host.notify();
+                                continue;
+                            }
                         }
                         Err(error) => {
                             eprintln!("本地模型请求失败 {error:?}，将在 {delay} 秒后重试")

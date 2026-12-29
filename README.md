@@ -71,8 +71,12 @@ r3 基线的 Rust 共 29 项，其中 4 项是多用户真实进程测试，覆�
 
 [开发计划与逐项验收](HARNESS.md) · [工作台依赖图](https://agent-os-lab.tfang-du.chatgpt.site/#milestones) · [原始草图](https://agent-os-sketchroom.tfang-du.chatgpt.site/?board=e580911a-a0b8-4cd3-8346-63a6c8294137)
 
-[M8](M8.md) 使用节点侧 Python Harness 和模型 SDK，[M9](M9.md) 由 Rust Host 持久化会话检查点及个人记忆。准备好 Rust 工具链和 Python 3.11+ 后，可在独立虚拟环境复验。测试不需要 API 密钥。
+[M8](M8.md) 使用节点侧 Python Harness 和模型 SDK，[M9](M9.md) 由 Rust Host 持久化会话检查点及个人记忆。[M10](M10.md) 增加子会话和结果回传，[M11](M11.md) 支持逐轮切换执行节点与模型。[M12](M12.md) 的 /harness 界面可用两个模拟客户端复验。
+
+准备好 Rust 工具链、Node.js 22+ 和 Python 3.11+ 后，可在独立虚拟环境复验。测试不需要 API 密钥。
 
     python3 -m pip install -r harness/requirements.txt
     bash verify.sh
     bash verify-harness.sh
+
+在 Mac 上验证容器停止后的会话接续，见 [M11 实机验证](M11.md)。在仓库根目录运行 `bash run-m11.sh`。该步骤使用本机 Docker 和合成模型，单独记录实测结果。

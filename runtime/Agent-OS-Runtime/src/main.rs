@@ -1,5 +1,6 @@
 mod auth;
 mod checkpoint;
+mod children;
 mod compute;
 mod compute_client;
 mod db;
@@ -10,6 +11,7 @@ mod owned;
 #[cfg(test)]
 mod owned_tests;
 mod parallel;
+mod placement;
 mod resource_api;
 mod resources;
 #[cfg(test)]
@@ -327,6 +329,35 @@ async fn send(
     host.work.send_replace(());
     Ok((StatusCode::ACCEPTED, Json(receipt)))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cancel {
+    session: String,
+    task: i64,
+}
+
+async fn cancel_model(
+    State(host): State<Host>,
+    Extension(actor): Extension<Subject>,
+    Json(input): Json<Cancel>,
+) -> Result<Json<serde_json::Value>, Failure> {
+    let owner = actor.0.ok_or((StatusCode::FORBIDDEN, "需要登录"))?;
+    if !db::valid_name(&input.session) || input.task <= 0 {
+        return Err((StatusCode::BAD_REQUEST, "请检查会话和任务编号"));
+    }
+    let cancelled = host
+        .db
+        .call(move |c| db::cancel_model(c, &owner, &input.session, input.task))
+        .await
+        .map_err(storage_error)?;
+    if !cancelled {
+        return Err((StatusCode::CONFLICT, "当前任务不可取消"));
+    }
+    host.notify();
+    host.work.send_replace(());
+    Ok(Json(json!({"cancelled":true})))
+}
+
 async fn sessions(
     State(host): State<Host>,
     Extension(actor): Extension<Subject>,
@@ -347,10 +378,12 @@ struct Cursor {
     session: String,
     #[serde(default)]
     after: i64,
+    #[serde(default)]
+    wait_ms: u64,
 }
 impl Cursor {
     fn check(&self) -> Result<(), Failure> {
-        if db::valid_name(&self.session) && self.after >= 0 {
+        if db::valid_name(&self.session) && self.after >= 0 && self.wait_ms <= 25000 {
             Ok(())
         } else {
             Err((StatusCode::BAD_REQUEST, "会话名或事件游标无效。"))
@@ -363,12 +396,29 @@ async fn history(
     Query(q): Query<Cursor>,
 ) -> Result<Json<Vec<Event>>, Failure> {
     q.check()?;
-    Ok(Json(
-        host.db
-            .call(move |c| actor.events(c, &q.session, q.after))
+    // Subscribe before reading, and use a fixed deadline even when unrelated
+    // sessions are busy. Never hold the SQLite connection during the wait.
+    let mut changes = host.changed.subscribe();
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(q.wait_ms);
+    loop {
+        let session = q.session.clone();
+        let after = q.after;
+        let subject = actor.clone();
+        let batch = host
+            .db
+            .call(move |c| subject.events(c, &session, after))
             .await
-            .map_err(storage_error)?,
-    ))
+            .map_err(storage_error)?;
+        if !batch.is_empty() || tokio::time::Instant::now() >= deadline {
+            return Ok(Json(batch));
+        }
+        if !matches!(
+            tokio::time::timeout_at(deadline, changes.changed()).await,
+            Ok(Ok(()))
+        ) {
+            return Ok(Json(vec![]));
+        }
+    }
 }
 async fn websocket(
     State(h): State<Host>,
@@ -435,6 +485,19 @@ async fn local_only(State(host): State<Host>, mut req: Request, next: Next) -> R
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // Only the empty UI shell is public on loopback. Every read or mutation
+    // still passes through account authentication. No tokens in URLs.
+    if req.uri().path() == "/harness"
+        && req.method() == axum::http::Method::GET
+        && host.accounts.is_some()
+    {
+        return ([
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::REFERRER_POLICY,"no-referrer"),
+            (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        ], Html(include_str!("../web/harness.html"))).into_response();
+    }
     // The worker endpoint has its own credential. It never gets a Subject.
     if req.uri().path() == "/compute" {
         return next.run(req).await;
@@ -466,6 +529,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let accounts = auth::Accounts::load()?.map(Arc::new);
     let compute = compute::Hub::load(accounts.as_deref())?;
     let local = inference::Local::load(accounts.as_deref())?;
+    placement::configure(local.as_ref())?;
     let path = match accounts {
         Some(_) => std::env::var("AGENT_OS_DB")
             .ok()
@@ -520,6 +584,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             "/api/resources",
             get(resource_api::get).post(resource_api::put),
         )
+        .route("/api/children", get(children::list).post(children::create))
+        .route("/api/session-messages", post(children::send))
+        .route("/api/placement", get(placement::get).post(placement::put))
+        .route("/api/cancel", post(cancel_model))
         .route("/api/checkpoint", get(checkpoint::get))
         .route("/api/personal-memory", post(checkpoint::update_memory))
         .route("/api/me", get(me))

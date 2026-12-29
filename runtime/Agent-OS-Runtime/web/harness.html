@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Agent OS · 工作区</title>
+<style>
+*{box-sizing:border-box}
+[hidden],:empty:is(#notice,#jobs,#fileName,#loginError){display:none!important}
+:root{font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;color:#192e2d;background:#f5f8f7;--line:#dce6e3;--muted:#526c69;--ink:#075f51}
+body,h1,h2,p{margin:0}h1{font-size:25px}h2{font-size:18px}small,label{font-size:14px;color:var(--muted)}
+button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #cfdbd8;border-radius:10px;padding:9px 13px;max-width:100%;min-width:0}
+button,select{font-size:14px;cursor:pointer;min-height:42px}
+button:hover{background:#edf5f2}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #69b7a5;outline-offset:2px}
+.primary{background:var(--ink);color:white;border-color:transparent;font-weight:600}.primary:hover{background:#09473d}
+.brand{font-size:19px;font-weight:720;letter-spacing:-.6px;white-space:nowrap}
+.brand::before{content:"";display:inline-block;width:17px;height:17px;background:#12846f;box-shadow:3px 3px #9dd9c9;transform:rotate(45deg);margin:0 13px 1px 4px;border-radius:4px}
+#login{width:min(420px,92%);margin:15dvh auto 0;padding:30px;display:grid;gap:18px;background:white;border:1px solid var(--line);border-radius:20px;box-shadow:0 12px 40px #12372b08}
+#login input{margin-top:6px;width:100%}#loginError,#notice{color:#a33717;font-size:14px;overflow-wrap:anywhere}
+#workspace{display:grid;grid-template-columns:250px minmax(0,1fr);height:100dvh;max-width:1510px;margin:auto;background:white}
+aside,main{display:flex;flex-direction:column;min-height:0;min-width:0}
+aside{padding:22px 16px 12px;background:#f3f7f6;border-right:1px solid var(--line);gap:18px}
+nav{overflow:auto;flex:1}nav button{display:block;text-align:left;width:100%;background:none;border:0;margin:5px 0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+button[aria-current=true]{color:var(--ink);background:#d9eee8;font-weight:650}
+.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.push{margin-left:auto}#account{overflow-wrap:anywhere}
+header{padding:14px 24px;border-bottom:1px solid var(--line)}
+#title{max-width:100%;overflow-wrap:anywhere}#switch,#leaveMobile,#mobileNew{display:none}
+#feed{overflow:auto;flex:1;scrollbar-width:thin;padding:20px max(5%,(100% - 820px)/2)}
+#empty{margin:12dvh auto 0;text-align:center;color:var(--muted)}
+#empty h1{color:#203d39;margin-bottom:9px}
+article{max-width:88%;overflow-wrap:anywhere;margin-bottom:22px}
+article p,pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0}
+.mine{margin-left:auto;width:fit-content}.mine p{background:#e7f1ee;padding:10px 15px;border-radius:15px 3px 15px 15px}
+#jobs{background:#f1f8f6;color:var(--ink);font-size:14px;max-height:20dvh;overflow:auto;padding:8px 22px}
+#jobs div{margin:2px 0;overflow-wrap:anywhere}
+#compose{width:min(95%,860px);margin:12px auto max(16px,env(safe-area-inset-bottom));display:grid;gap:9px}
+#draft{background:white;padding:10px 12px;border-radius:17px;border:1px solid #c8d9d5;box-shadow:0 5px 24px #183d3110}
+textarea{resize:vertical;min-height:62px;width:100%;border:0;padding:6px 4px;display:block;margin-bottom:7px}
+#placement select{max-width:220px;flex:1}#childName{flex:1;width:130px}#fileName{overflow-wrap:anywhere}
+dialog{border:1px solid var(--line);border-radius:17px;width:min(90vw,680px);max-height:80dvh;color:inherit}dialog::backdrop{background:#13232066}
+pre{font:15px/1.6 ui-monospace,monospace;padding:14px}
+@media(max-width:720px){
+ #workspace{display:flex}aside,#title{display:none}main{width:100%}
+ header{padding:9px 12px}#switch,#leaveMobile,#mobileNew{display:block}#switch{max-width:54vw;flex:1}
+ #compose{margin-top:8px}#placement select{max-width:39vw}
+ #feed{padding:16px}#empty{margin-top:7dvh}
+ #draft{padding:8px}#jobs{padding:5px 12px}
+ button,select{padding:7px 10px;font-size:14px}input,textarea{font-size:16px}
+}
+</style>
+<form id="login" autocomplete="off">
+ <div class="brand">Agent OS</div>
+ <h1>连接工作区</h1>
+ <label>Host 访问令牌<input id="key" type="password" required autocomplete="off" spellcheck="false"></label>
+ <button class="primary" id="connect">连接 Host</button>
+ <small>使用你的 Agent OS 账号令牌。关闭或刷新页面后需重新输入。</small>
+ <span id="loginError" role="alert"></span>
+</form>
+<div id="workspace" hidden>
+ <aside>
+  <div class="brand">Agent OS</div>
+  <button id="new">＋ 新建会话</button>
+  <nav id="sessions" aria-label="会话"></nav>
+  <small id="account"></small><button id="leave">断开连接</button>
+ </aside>
+ <main>
+  <header class="row">
+   <select id="switch" aria-label="切换会话"></select><h2 id="title"></h2>
+   <button id="file" hidden>review.md</button>
+   <small id="state" role="status" class="push">连接中</small>
+   <button id="leaveMobile">退出</button>
+  </header>
+  <section id="feed" aria-label="会话消息" aria-live="polite"></section>
+  <div id="jobs" aria-live="polite"></div>
+  <form id="compose" autocomplete="off">
+   <div class="row" id="placement">
+    <small>下一轮</small>
+    <select id="node" aria-label="节点"></select>
+    <select id="model" aria-label="模型"></select>
+    <button id="mobileNew" type="button">＋ 会话</button>
+   </div>
+   <div class="row" id="delegate" hidden>
+    <label for="childName">新子会话</label><input id="childName" maxlength="128" value="Reviewer">
+    <small>只传本次输入，沿用所选节点和模型。</small>
+   </div>
+   <div id="draft">
+    <textarea id="text" aria-label="消息" placeholder="输入问题，或把任务派给子会话…" rows="2"></textarea>
+    <div class="row">
+     <input id="attachment" type="file" hidden accept=".txt,.md">
+     <button id="attach" type="button">＋ 文本</button>
+     <button id="mode" type="button" aria-pressed="false">派发任务</button>
+     <button class="primary push" id="send">发送</button>
+    </div>
+    <small id="fileName"></small>
+   </div>
+   <div id="notice" role="alert"></div>
+  </form>
+ </main>
+</div>
+<dialog id="viewer"><div class="row"><h2>review.md</h2><button id="closeFile" class="push">关闭</button></div><pre id="content"></pre></dialog>
+<script>
+'use strict'
+const $ = id => document.getElementById(id)
+const title = name => name === 'main' ? 'Main Chat' : name
+function add(parent, tag, text, cls='') {
+ const el=document.createElement(tag)
+ el.textContent=text
+ el.className=cls
+ parent.append(el)
+ return el
+}
+let token='', view, names=new Set(), drafts=new Map(), links=new Map()
+const encoder=new TextEncoder()
+const hints={400:'输入不符合要求',401:'令牌无效或已失效',403:'当前账号未配置此功能',404:'找不到会话',409:'请求冲突，请核对会话、任务和运行配置',422:'请检查输入字段'}
+async function api(path,body,signal) {
+ const response=await fetch('/api/'+path,{
+  method:body?'POST':'GET',redirect:'error',cache:'no-store',credentials:'omit',
+  headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+  body:body?JSON.stringify(body):undefined,signal
+ })
+ if(!response.ok){
+  const error=new Error(hints[response.status]||'请求失败，请检查 Host')
+  error.status=response.status
+  throw error
+ }
+ return response.json()
+}
+function reset(){
+ if(view) view.stop.abort()
+ view=null
+ token=''
+ names=new Set()
+ drafts.clear()
+ links.clear()
+ for(const id of ['feed','jobs','sessions','switch','model','node']) $(id).replaceChildren()
+ for(const id of ['key','text','childName','attachment']) $(id).value=''
+ for(const id of ['title','state','account','notice','fileName','loginError','content']) $(id).textContent=''
+ $('viewer').close()
+ $('workspace').hidden=true
+ $('login').hidden=false
+}
+$('leave').onclick=$('leaveMobile').onclick=reset
+window.addEventListener('pagehide',reset)
+$('login').onsubmit=async e=>{
+ e.preventDefault()
+ const key=$('key').value.trim()
+ if(!key) return
+ token=key
+ $('key').value=''
+ $('connect').disabled=true
+ try{
+  const me=await api('me')
+  if(token!==key)return
+  $('account').textContent=me.user_id+' · '+me.role
+  $('login').hidden=true
+  $('workspace').hidden=false
+  names.add('main')
+  openSession('main')
+ }catch(err){
+  if(token===key){reset();$('loginError').textContent=err.status?err.message:'无法连接 Host'}
+ }finally{$('connect').disabled=false}
+}
+function list(){
+ const select=$('switch')
+ select.replaceChildren()
+ $('sessions').replaceChildren()
+ const sorted=[...names].filter(n=>!links.has(n))
+ for(const n of names)if(links.has(n)){
+  const index=sorted.indexOf(links.get(n).parent)
+  sorted.splice(index<0?sorted.length:index+1,0,n)
+ }
+ for(const name of sorted){
+  const text=(links.has(name)?'↳ ':'')+title(name)
+  const button=add($('sessions'),'button',text)
+  button.setAttribute('aria-current',String(name===view.name))
+  button.onclick=()=>openSession(name)
+  select.add(new Option(text,name))
+ }
+ select.value=view.name
+}
+function options(id,values,current){
+ const input=$(id)
+ input.replaceChildren()
+ for(const v of new Set(values)) input.add(new Option(v,v))
+ input.value=values.includes(current)?current:(values[0]||'')
+}
+function models(v,selected){
+ options('model',v.options.filter(o=>o.node===$('node').value).map(o=>o.model),selected)
+}
+$('node').onchange=()=>models(view,$('model').value)
+function setMode(on){
+ $('delegate').hidden=!on
+ $('mode').textContent=on?'改为对话':'派发任务'
+ $('mode').setAttribute('aria-pressed',String(on))
+ $('send').textContent=on?'确认派发':'发送'
+}
+$('mode').onclick=()=>setMode($('delegate').hidden)
+$('attach').onclick=()=>$('attachment').click()
+$('attachment').onchange=async()=>{
+ const file=$('attachment').files[0], v=view
+ if(!file)return
+ $('attachment').value=''
+ if(file.size>16384){$('notice').textContent='仅支持 16 KB 以内的纯文本';return}
+ try{
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())
+  if(v!==view)return
+  $('text').value+=($('text').value?'\n\n':'')+file.name+'\n'+text
+  $('fileName').textContent='已将文本插入草稿，可编辑后发送。'
+ }catch{if(v===view)$('notice').textContent='请使用 UTF-8 文本'}
+}
+$('file').onclick=()=>{$('content').textContent=view.file;$('viewer').showModal()}
+$('closeFile').onclick=()=>$('viewer').close()
+function controls(v){
+ for(const id of ['send','mode','node','model','childName','text','attach','switch','new','mobileNew']) $(id).disabled=v.busy
+ $('send').disabled=v.busy||!v.options.length
+}
+function openSession(name){
+ if(view?.busy){$('switch').value=view.name;return}
+ if(view){
+  Object.assign(view.draft,{text:$('text').value,child:$('childName').value,delegate:!$('delegate').hidden})
+  view.stop.abort()
+ }
+ const draft=drafts.get(name)||{text:'',child:'Reviewer',delegate:false}
+ drafts.set(name,draft)
+ const v=view={name,draft,stop:new AbortController(),after:0,options:[],runs:new Map(),busy:false}
+ names.add(name)
+ list()
+ $('title').textContent=title(name)
+ $('file').hidden=true
+ $('fileName').textContent=$('notice').textContent=''
+ $('feed').replaceChildren()
+ $('jobs').replaceChildren()
+ $('text').value=draft.text
+ $('childName').value=draft.child
+ setMode(draft.delegate)
+ options('node',[]);options('model',[])
+ const empty=add($('feed'),'div','')
+ empty.id='empty'
+ add(empty,'h1','从这里开始')
+ add(empty,'p','直接对话，或派发一个独立任务。')
+ controls(v)
+ start(v)
+}
+$('switch').onchange=()=>openSession($('switch').value)
+$('new').onclick=$('mobileNew').onclick=()=>openSession('会话-'+crypto.randomUUID().slice(0,8))
+function pending(v,name,task){
+ const row=add($('jobs'),'div','','row')
+ add(row,'span',title(name)+' · #'+task+' 等待回复')
+ if(name!==v.name)add(row,'button','打开会话','push').onclick=()=>openSession(name)
+ add(row,'button','取消任务').onclick=async e=>{
+  e.target.disabled=true
+  try{await api('cancel',{session:name,task},v.stop.signal)}
+  catch(err){if(v===view){$('notice').textContent=err.status===409?'此任务已结束或无法取消':'取消状态未确认';e.target.disabled=false}}
+ }
+}
+async function refresh(v,init){
+ const read=async (path,optional)=>{
+  try{return await api(path,null,v.stop.signal)}
+  catch(e){if(e.status===optional&&optional)return null;throw e}
+ }
+ const q=encodeURIComponent(v.name)
+ const [sessions,children,cp,p,resource]=await Promise.all([
+  read('sessions'),read('children?parent='+q),read('checkpoint?session='+q,404),read('placement?session='+q,403),
+  read('resources?session='+q+'&kind=artifact&name=review.md',404)
+ ])
+ if(view!==v)return
+ for(const s of sessions)names.add(s)
+ for(const c of children){links.set(c.session,c);names.add(c.session)}
+ list()
+ v.file=resource?.value??cp?.review_md
+ $('file').hidden=v.file==null
+ $('jobs').replaceChildren()
+ for(const c of children){
+  if(c.pending_task)pending(v,c.session,c.pending_task)
+  else add($('jobs'),'button','↳ '+c.session+' · 打开会话').onclick=()=>openSession(c.session)
+ }
+ for(const r of p?.runs||[]){
+  v.runs.set(r.task,r)
+  if(r.status==='waiting_model')pending(v,v.name,r.task)
+ }
+ if(init){
+  if(!p){$('notice').textContent=hints[403];return}
+  v.options=p.options
+  options('node',v.options.map(o=>o.node),p.node)
+  if(!p.available){
+   $('node').value=''
+   $('notice').textContent='原配置不可用，请重新选择节点和模型'
+  }
+  models(v,p.model)
+  controls(v)
+ }
+}
+async function saveFile(v,text,button){
+ if(view!==v||!window.confirm('将这条回复保存为当前会话的 review.md？同名文件将被覆盖。'))return
+ button.disabled=true
+ try{
+  await api('resources',{session:v.name,kind:'artifact',name:'review.md',value:text},v.stop.signal)
+  if(view!==v)return
+  v.file=text
+  $('file').hidden=false
+  button.textContent='已保存到 Host'
+ }catch{
+  if(view===v){
+   $('notice').textContent='保存状态未确认，请重新打开会话检查文件。'
+   button.disabled=false
+  }
+ }
+}
+function receive(v,e){
+ if(view!==v||e.session!==v.name||e.seq<=v.after)return
+ v.after=e.seq
+ if(!['submitted','delegated','message_sent','answer','delivered','failed','cancelled','child_result','child_cancelled','child_failed'].includes(e.stage))return
+ if(!v.shown){$('feed').replaceChildren();v.shown=true}
+ const mine=e.role==='User', r=v.runs.get(e.task)
+ const row=add($('feed'),'article','',mine?'mine':'')
+ const label={child_failed:'子会话失败',child_result:'子会话回复',child_cancelled:'子会话已取消',delegated:'已派发',cancelled:'已取消'}
+ add(row,'small',[label[e.stage]||(mine?'你':e.role),'#'+e.task,r&&r.node+' / '+r.model].filter(Boolean).join(' · '))
+ add(row,'p',e.text)
+ if(e.stage==='answer'){
+  const save=add(row,'button','保存为 review.md')
+  save.onclick=()=>saveFile(v,e.text,save)
+ }
+ $('feed').scrollTop=$('feed').scrollHeight
+}
+async function start(v){
+ let init=true
+ while(view===v){
+  try{
+   if(init)await refresh(v,true)
+   if(view!==v)return
+   $('state').textContent='已连接'
+   const query=new URLSearchParams({session:v.name,after:v.after,wait_ms:15000})
+   const events=await api('events?'+query,null,v.stop.signal)
+   init=false
+   if(view!==v)return
+   if(events.length)await refresh(v,false)
+   for(const e of events)receive(v,e)
+  }catch(err){
+   if(view!==v)return
+   if(err.status===401){reset();$('loginError').textContent=hints[401];return}
+   $('state').textContent='正在重连'
+   await new Promise(resolve=>setTimeout(resolve,2500))
+  }
+ }
+}
+$('compose').onsubmit=async e=>{
+ e.preventDefault()
+ const v=view
+ if(!v||v.busy||!v.options.length)return
+ const node=$('node').value,model=$('model').value,text=$('text').value.trim()
+ const delegate=!$('delegate').hidden,child=$('childName').value.trim()
+ const alert=msg=>$('notice').textContent=msg
+ if(!text||encoder.encode(text).length>16384)return alert('消息不能为空，最多 16 KB')
+ if(!node||!model)return alert('请先选择节点和模型')
+ if(delegate&&(!child||child===v.name||encoder.encode(child).length>128))return alert('请输入不同的子会话名称，最多 128 字节')
+ const payload=delegate?{parent:v.name,session:child,text}:{session:v.name,kind:'model',text}
+ const fingerprint=JSON.stringify([payload,node,model])
+ if(v.draft.last!==fingerprint){
+  v.draft.last=fingerprint
+  v.draft.id=crypto.randomUUID()
+ }
+ const request_id=v.draft.id
+ Object.assign(v.draft,{text,child,delegate})
+ v.busy=true
+ controls(v)
+ alert('')
+ try{
+  const signal=AbortSignal.any([v.stop.signal,AbortSignal.timeout(15000)])
+  await api('placement',{session:v.name,node,model},signal)
+  if(view!==v)return
+  await api(delegate?'children':'messages',{...payload,request_id},signal)
+  Object.assign(v.draft,{last:null,text:'',delegate:false})
+  if(view!==v)return
+  $('text').value=$('fileName').textContent=''
+  setMode(false)
+ }catch(err){
+  if(view===v)alert(err.status?err.message:'未确认提交结果。保留原消息和配置重试，Host 会去重。')
+ }finally{
+  if(view?.draft===v.draft){view.busy=false;controls(view)}
+ }
+}
+</script>
+</html>

@@ -1,0 +1,23 @@
+CoS 9 / M6 criteria v2 / 2026-12-28 Pacific
+Parent 386668c41bfe836ab5caf9752dc59e60dc58f62f
+Verified 64 blobs, base tree c7c86f4c2dc35ce5288a736b931dd07969c4e4a6.
+M6 agent updated M6.md. CoS integrated README, checked the four steps against
+the saved workbench card, and ran regression tests. No Runtime changes.
+Independent Tailscale identities and actual traffic over the tailnet are
+required. A Mac Host plus a separate Linux container node is eligible.
+An ordinary Docker bridge or two processes sharing the host identity do not qualify.
+
+Linux x86_64, Rust 1.90.0, isolated temporary stores, synthetic users, loopback.
+PASS bash -n on all three shell snippets in M6.md (not executed against devices).
+PASS git diff --check and guide/launcher port consistency (18788).
+PASS bash verify.sh (50 Python tests and 7 Node tests, M7 preflight diagnostic only).
+PASS cargo fmt --check, cargo build --locked --offline,
+cargo test --locked --offline --test compute (3 tests),
+cargo test --locked --offline (44 tests, includes those 3).
+test compute_reconnects_and_checks_payload_before_cache_reuse ... ok
+test lost_link_after_progress_returns_once_to_owner ... ok
+test single_user_worker_is_exclusive_and_cannot_redirect_reply ... ok
+
+No Docker or live Tailscale nodes were used here. M6 remains pending a real
+two-node run including path verification and link interruption while the worker
+continues running. M7 remains dependent on M6.

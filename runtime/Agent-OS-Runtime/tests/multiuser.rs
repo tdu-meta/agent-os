@@ -481,3 +481,99 @@ fn restart_preserves_each_delivery_and_its_session_resources() {
         }
     }
 }
+
+fn reminder(text: &str, delay: i64) -> Value {
+    json!({"session":"main","request_id":"alarm","kind":"remind","text":text,"hold_ms":delay})
+}
+
+#[test]
+fn reminder_bounds_and_retry_conflicts() {
+    let h = Host::new();
+    for delay in [-1, 0, 86_400_001] {
+        h.request(BOB, "/api/messages", Some(reminder("later", delay)), 400);
+    }
+    assert_eq!(h.request(BOB, "/api/sessions", None, 200), json!([]));
+    let original = reminder("later", 86_400_000);
+    h.request("", "/api/messages", Some(original.clone()), 401);
+    h.request(BOB, "/api/messages", Some(original), 202);
+    for changed in [reminder("later", 1), reminder("changed", 86_400_000)] {
+        h.request(BOB, "/api/messages", Some(changed), 409);
+    }
+    h.request(ALICE, "/api/messages", Some(reminder("now", 1)), 202);
+    let mut ws = h.ws(ALICE, 0).unwrap();
+    for stage in ["submitted", "scheduled", "callback_queued", "delivered"] {
+        assert_eq!(read_event(&mut ws)["stage"], stage);
+    }
+}
+
+#[test]
+fn reminders_survive_restart_and_return_to_each_owner_once() {
+    const DELAY: i64 = 2000;
+    let h = Host::new();
+    let mut pending = vec![];
+    for (token, text) in [(ALICE, "alpha-only"), (BOB, "beta-only")] {
+        let request = reminder(text, DELAY);
+        let receipt = h.request(token, "/api/messages", Some(request.clone()), 202);
+        assert_eq!(receipt["duplicate"], false);
+        let task = receipt["task"].as_i64().unwrap();
+        // A future reminder must not occupy the speaker's FIFO before it fires.
+        let ping = json!({"session":"main","request_id":"ask","kind":"ask","text":"ping"});
+        let answer = h.request(token, "/api/messages", Some(ping), 202);
+        let history = h.request(token, "/api/events?session=main", None, 200);
+        let rows = history.as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0]["stage"], "submitted");
+        assert_eq!(rows[1]["stage"], "scheduled");
+        assert!(rows[..2].iter().all(|e| e["task"] == task));
+        assert!(rows[2..].iter().all(|e| e["task"] == answer["task"]));
+        assert_eq!(rows[4]["stage"], "answer");
+        assert_eq!(rows[4]["text"], "pong");
+        for kind in ["memory", "artifact"] {
+            let entry = json!({"session":"main","kind":kind,"name":"shared","value":format!("{text}/{kind}")});
+            h.request(token, "/api/resources", Some(entry), 200);
+        }
+        pending.push((token, text, task, request, history));
+    }
+    assert_ne!(pending[0].2, pending[1].2);
+    let h = h.restart_two_users();
+    // Subscribe both new clients before waiting. No re-submit or history
+    // request wakes the timers after restarting the server.
+    let mut clients = pending
+        .into_iter()
+        .map(|(token, text, task, request, history)| {
+            let ws = h.ws(token, history[4]["seq"].as_i64().unwrap()).unwrap();
+            (token, text, task, request, history, ws)
+        })
+        .collect::<Vec<_>>();
+    for (_, text, task, _, history, ws) in &mut clients {
+        let due = history[0]["at"].as_i64().unwrap() + DELAY;
+        for stage in ["callback_queued", "delivered"] {
+            let row = read_event(ws);
+            assert_eq!(row["task"], *task);
+            assert_eq!(row["session"], "main");
+            assert_eq!(row["stage"], stage);
+            assert!(row["at"].as_i64().unwrap() >= due);
+            if stage == "delivered" {
+                assert!(row["text"].as_str().unwrap().contains(*text));
+            }
+            history.as_array_mut().unwrap().push(row);
+        }
+    }
+    let h = h.restart_two_users();
+    for (token, text, task, request, history, _) in clients {
+        let retry = h.request(token, "/api/messages", Some(request), 202);
+        assert_eq!(retry["duplicate"], true);
+        assert_eq!(retry["task"], task);
+        assert_eq!(
+            h.request(token, "/api/events?session=main", None, 200),
+            history
+        );
+        for kind in ["memory", "artifact"] {
+            let url = format!("/api/resources?session=main&kind={kind}&name=shared");
+            assert_eq!(
+                h.request(token, &url, None, 200)["value"],
+                format!("{text}/{kind}")
+            );
+        }
+    }
+}

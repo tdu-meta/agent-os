@@ -62,3 +62,7 @@ r3 基线的 Rust 共 29 项，其中 4 项是多用户真实进程测试，覆�
 [双节点验收指南](M6.md)允许同一台 Mac 运行 Host 和 Docker Compute，也可使用两台电脑。两端须以不同的设备身份和 IP 加入同一 Tailscale 网络。使用 Compute 到 Host 的 Tailscale 地址建立 SSH 隧道，保留两端回环端口 18788。普通 Docker 内网直连或同机回环测试不计入跨节点验收。
 
 仅首行为 `/compute` 的显式派发交给已配对的节点。使用临时库和示例数据，核对注册和进度，在任务中断开并恢复隧道，确认原用户在原会话只收到一次结果。运行本机回归可用 `(cd runtime/Agent-OS-Runtime && cargo test --locked --test compute)`。
+
+## M7 本地模型、会话资源和定时提醒
+
+[复验步骤](M7.md)使用独立临时库和两个合成账号。默认仅用本机模拟模型，真实本地推理需显式选择。构建后运行 `python3 checks/m7_live.py`。

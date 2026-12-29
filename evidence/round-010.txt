@@ -1,0 +1,27 @@
+M7 / round 10
+Base main 1b6b13094e681ff6ad9e66e380d0c589c987e70e
+Linux x86_64 | Rust/Cargo 1.90.0 offline | Python 3.12.16 | Node 24.24.0
+Isolated loopback, temporary SQLite stores and synthetic accounts only.
+M6: workbench v7 marked passed with all four checks by owner. No device connection from CoS.
+M7: parallel contributions for the loopback model adapter and timer integration tests.
+CoS integrated the owner-bound inference queue, reminder deadlines and validation probe.
+
+In runtime/Agent-OS-Runtime:
+cargo fmt --check: passed
+cargo test --locked: 48 passed (29 binary, 3 compute, 2 fanout, 10 multiuser, 4 runtime).
+Includes scheduled callback ordering, same session names across owners, restart,
+WebSocket replay, retry conflicts, model owner guard and duplicate answer rejection.
+cargo build --locked: passed
+
+At repository root:
+bash verify.sh: 50 Python tests, 7 Node tests passed. M7 preflight is static only.
+node checks/m4.mjs --binary runtime/Agent-OS-Runtime/target/debug/agent-os-runtime:
+8 passed including the original dual-client single-user loopback case.
+python3 checks/m7_live.py: passed with a simulated provider. Synthetic 503 before
+restart, queued question restored, two reminders, distinct resources and retry dedup.
+Additional explicit port/view probe: local synthetic provider first returned HTTP 503
+then 200 without another restart. Two HTTP reads matched. Invalid Host and cross-site
+requests returned 403. SIGINT stopped the test runner cleanly.
+
+No real model inference or physical phone/desktop round trip was attempted.
+M7 remains pending. Follow M7.md with an offline-capable local model and two devices.

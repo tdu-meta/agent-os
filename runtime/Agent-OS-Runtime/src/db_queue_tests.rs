@@ -138,3 +138,38 @@ fn reopen_requires_matching_accounts_before_recovery_and_refuses_legacy() {
     assert_eq!(std::fs::read(path).unwrap(), before);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn only_explicit_model_requests_can_be_resumed_by_their_owner() {
+    let db = Db::open_owned(":memory:", &accounts()).unwrap();
+    let c = db.0.lock().unwrap();
+    let a = Principal::from_verified(&c, "alice").unwrap();
+    let submit = |kind: &str| {
+        a.submit(
+            &c,
+            Input {
+                session: "main".into(),
+                request_id: kind.into(),
+                kind: kind.into(),
+                text: "synthetic question".into(),
+                hold_ms: 0,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .task
+    };
+    let historical = submit("ask");
+    assert!(next_model(&c, "alice").unwrap().is_none());
+    let task = submit("model");
+    assert_eq!(next_model(&c, "alice").unwrap().unwrap().id, task);
+    assert!(next_model(&c, "bob").unwrap().is_none());
+    assert!(model_answer(&c, "bob", task, "wrong").is_err());
+    assert!(model_answer(&c, "alice", historical, "wrong").is_err());
+    model_answer(&c, "alice", task, "right").unwrap();
+    assert!(model_answer(&c, "alice", task, "late").is_err());
+    assert!(next_model(&c, "alice").unwrap().is_none());
+    let events = a.events(&c, "main", 0).unwrap();
+    assert_eq!(events.iter().filter(|e| e.stage == "answer").count(), 1);
+    assert_eq!(events.last().unwrap().text, "right");
+}

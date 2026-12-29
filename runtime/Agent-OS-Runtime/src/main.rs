@@ -3,6 +3,8 @@ mod compute;
 mod compute_client;
 mod db;
 mod demo;
+mod inference;
+mod model;
 mod owned;
 #[cfg(test)]
 mod owned_tests;
@@ -44,6 +46,7 @@ struct Host {
     port: u16,
     accounts: Option<Arc<auth::Accounts>>,
     compute: Option<Arc<compute::Hub>>,
+    model_owner: Option<String>,
 }
 impl Host {
     fn notify(&self) {
@@ -290,6 +293,12 @@ async fn send(
             "请检查会话、消息、发送类型和 request_id。",
         ));
     }
+    if input.kind == "remind" && actor.0.is_none() {
+        return Err((StatusCode::FORBIDDEN, "提醒需要登录"));
+    }
+    if input.kind == "model" && (actor.0.is_none() || actor.0 != host.model_owner) {
+        return Err((StatusCode::FORBIDDEN, "当前账号未启用本地模型"));
+    }
     if input.kind == "dispatch"
         && compute::input(&input.text).is_some()
         && compute::for_actor(&host, &actor).is_none()
@@ -455,6 +464,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let port = listener.local_addr()?.port();
     let accounts = auth::Accounts::load()?.map(Arc::new);
     let compute = compute::Hub::load(accounts.as_deref())?;
+    let local = inference::Local::load(accounts.as_deref())?;
     let path = match accounts {
         Some(_) => std::env::var("AGENT_OS_DB")
             .ok()
@@ -484,6 +494,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         None => (Db::open(&path)?, vec![Subject(None)]),
     };
     let host = Host {
+        model_owner: local.as_ref().map(|m| m.owner.clone()),
         db,
         changed: watch::channel(0).0,
         work: watch::channel(()).0,
@@ -491,6 +502,9 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         compute,
         port,
     };
+    if let Some(local) = local {
+        tokio::spawn(local.run(host.clone()));
+    }
     for subject in subjects {
         tokio::spawn(worker_loop(host.clone(), subject.clone()));
         tokio::spawn(speaker_loop(host.clone(), subject));

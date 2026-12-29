@@ -24,9 +24,12 @@ impl Input {
             && valid_name(&self.request_id)
             && !self.text.trim().is_empty()
             && self.text.len() <= 16384
-            && matches!(self.kind.as_str(), "dispatch" | "ask")
-            && (0..=15000).contains(&self.hold_ms)
-            && (self.kind == "ask" || self.hold_ms == 0)
+            && match self.kind.as_str() {
+                "dispatch" | "model" => self.hold_ms == 0,
+                "ask" => (0..=15000).contains(&self.hold_ms),
+                "remind" => (1..=86_400_000).contains(&self.hold_ms),
+                _ => false,
+            }
     }
 }
 pub fn valid_name(x: &str) -> bool {
@@ -128,6 +131,11 @@ impl Db {
             return Err(rusqlite::Error::InvalidQuery);
         }
         crate::resources::init(&tx)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS scheduled_jobs (
+            task INTEGER PRIMARY KEY REFERENCES tasks(id), due INTEGER NOT NULL
+        ); CREATE INDEX IF NOT EXISTS jobs_due ON scheduled_jobs(due);",
+        )?;
         for (owner, _) in &expected {
             let ids = tx
                 .prepare(include_str!("queue_sql/recover.sql"))?
@@ -232,7 +240,9 @@ pub(super) fn submit_inner(
     } else {
         None
     };
-    let status = if input.kind == "dispatch" {
+    let status = if input.kind == "remind" {
+        "scheduled"
+    } else if input.kind == "dispatch" {
         "pending"
     } else if answer.is_some() {
         "replying"
@@ -268,6 +278,21 @@ pub(super) fn submit_inner(
             "ack",
             "已接手，后台整理中。你可以继续提问。",
             now(),
+        )?;
+    } else if input.kind == "remind" {
+        tx.execute(
+            "INSERT INTO scheduled_jobs(task,due) VALUES(?1,?2)",
+            params![id, now() + input.hold_ms],
+        )?;
+        log(&tx, id, "Host", "scheduled", "提醒已登记", 0)?;
+    } else if input.kind == "model" {
+        log(
+            &tx,
+            id,
+            "Host",
+            "waiting_model",
+            "问题已保存，等待本地模型直答",
+            0,
         )?;
     } else if let Some(text) = answer {
         log(
@@ -541,10 +566,47 @@ pub fn flush(c: &Connection) -> Result<usize> {
 }
 pub fn speaker_for(c: &Connection, owner: &str) -> Result<(usize, Option<i64>)> {
     let tx = c.unchecked_transaction()?;
-    let n = flush_for(&tx, now(), Some(owner))?;
-    let next = tx.query_row(include_str!("queue_sql/wakeup.sql"), [owner], |r| r.get(0))?;
+    // A future reminder must not occupy a turn in the session FIFO.
+    // Move it into the callback queue atomically, only once its deadline arrives.
+    let at = now();
+    let due = tx
+        .prepare(
+            "SELECT j.task,t.body FROM scheduled_jobs j JOIN owned_tasks t ON t.id=j.task
+        WHERE t.owner_id=?1 AND t.kind='remind' AND t.status='scheduled' AND j.due<=?2
+        ORDER BY j.due,j.task",
+        )?
+        .query_map(params![owner, at], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>>>()?;
+    let fired = !due.is_empty();
+    for (id, body) in due {
+        tx.execute("DELETE FROM scheduled_jobs WHERE task=?1", [id])?;
+        tx.execute("UPDATE tasks SET status='returning' WHERE id=?1", [id])?;
+        log(
+            &tx,
+            id,
+            "Host",
+            "callback_queued",
+            "提醒到期，已排入原会话",
+            100,
+        )?;
+        queue(&tx, id, "delivered", &body, at)?;
+    }
+    let n = flush_for(&tx, at, Some(owner))?;
+    let next: Option<i64> =
+        tx.query_row(include_str!("queue_sql/wakeup.sql"), [owner], |r| r.get(0))?;
+    let timer: Option<i64> = tx.query_row(
+        "SELECT min(j.due) FROM scheduled_jobs j JOIN owned_tasks t ON t.id=j.task
+         WHERE t.owner_id=?1 AND t.kind='remind' AND t.status='scheduled'",
+        [owner],
+        |r| r.get(0),
+    )?;
     tx.commit()?;
-    Ok((n, next))
+    Ok((
+        n.max(usize::from(fired)),
+        next.into_iter().chain(timer).min(),
+    ))
 }
 
 pub fn events(c: &Connection, session: &str, after: i64) -> Result<Vec<Event>> {
@@ -568,6 +630,39 @@ pub fn sessions(c: &Connection) -> Result<Vec<String>> {
         c.prepare("SELECT session FROM events GROUP BY session ORDER BY MAX(seq) DESC")?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     rows.collect()
+}
+
+// Only messages explicitly submitted to this provider are eligible. Never send
+// historical "ask" messages or session metadata when the provider comes online.
+pub fn next_model(c: &Connection, owner: &str) -> Result<Option<Job>> {
+    c.query_row(
+        "SELECT id,body FROM owned_tasks WHERE owner_id=?1 AND kind='model'
+        AND status='waiting_model' ORDER BY id LIMIT 1",
+        [owner],
+        |r| {
+            Ok(Job {
+                id: r.get(0)?,
+                input: r.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn model_answer(c: &Connection, owner: &str, id: i64, body: &str) -> Result<()> {
+    let tx = c.unchecked_transaction()?;
+    if tx.execute(
+        "UPDATE tasks SET status='replying' WHERE id=?1 AND kind='model'
+        AND status='waiting_model' AND id IN (SELECT id FROM owned_tasks WHERE owner_id=?2)",
+        params![id, owner],
+    )? != 1
+    {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    log(&tx, id, "Talker", "answer_queued", "本地模型已返回", 0)?;
+    queue(&tx, id, "answer", body, now())?;
+    flush_for(&tx, now(), Some(owner))?;
+    tx.commit()
 }
 
 #[cfg(test)]

@@ -1,0 +1,21 @@
+Agent OS / CoS round 15 / M11 local Docker preflight
+Parent daf8d37361f0bb0635f82e71395eb94367670abf
+Linux x86_64, Rust 1.90.0. Synthetic inputs and disposable test resources.
+
+The original launcher reported one message for both missing images and daemon
+failures. This report did not establish which condition occurred on the Mac.
+The new probe checks the selected local socket, then the engine, then the
+requested Python image. A missing image can be downloaded with explicit opt-in.
+The run uses the inspected image ID and a pinned local Unix endpoint.
+
+bash -n run-m11.sh, bash verify.sh, cargo fmt --check, cargo test --locked
+and bash verify-harness.sh passed. 51 Rust tests passed, 0 ignored.
+checks/test_m11_cli.py exercised 11 CLI cases with temporary docker/cargo stubs.
+Missing image with and without opt-in, cached image, SSH and TCP rejection,
+missing socket, engine stopped, permission denied, unclassified inspect failure,
+failed pull and explicit context priority all passed.
+checks/test_m11_docker.py passed three command, cleanup and mock integration tests.
+checks/test_m11_live.py passed with a real Rust Host and two simulated nodes.
+
+No live Docker daemon, registry download, Mac access or paid inference.
+M11 remains open pending actual container handoff. See M11.md.

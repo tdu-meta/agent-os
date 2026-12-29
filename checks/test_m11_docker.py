@@ -25,9 +25,9 @@ class DockerBoundary(TestCase):
 
     def test_cleanup_after_failure(self):
         cid = 'c'*64
-        with patch.object(mod, 'docker', side_effect=['sha256:'+'a'*64, cid, '']) as call:
+        with patch.object(mod, 'docker', side_effect=[cid, '']) as call:
             with self.assertRaisesRegex(RuntimeError, 'stopped'):
-                with mod.container('cfg', 'python:3.12-slim') as actual:
+                with mod.container('cfg', 'python:3.12-slim', 'sha256:'+'a'*64) as actual:
                     self.assertEqual(actual, cid)
                     raise RuntimeError('stopped')
         self.assertEqual(call.call_args_list[-1].args, ('cfg', 'rm', '--force', cid))
@@ -39,6 +39,8 @@ class DockerBoundary(TestCase):
 
         def fake(config, *args, payload=None):
             actions.append(args[0])
+            if args[0] == 'version':
+                return 'test'
             if args[0] == 'image':
                 return image_id
             if args[0] == 'run':
@@ -54,7 +56,8 @@ class DockerBoundary(TestCase):
             return ''
 
         # Never emit a real-device pass marker during a synthetic test.
-        with patch.object(mod, 'docker', side_effect=fake), patch('builtins.print') as output:
+        with (patch.object(mod, 'local_endpoint', return_value='unix:///fixture'),
+              patch.object(mod, 'docker', side_effect=fake), patch('builtins.print') as output):
             mod.run('python:3.12-slim')
         self.assertTrue(output.call_args.args[0].startswith('M11 PASS'))
-        self.assertEqual(actions, ['image', 'run', 'exec', 'rm'])
+        self.assertEqual(actions, ['version', 'image', 'run', 'exec', 'rm'])

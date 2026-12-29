@@ -1,0 +1,27 @@
+Agent OS / CoS round 16
+Parent d97ba5dab64d0cdf05ddfecc401f6b42131af0c4
+
+M11 accepted with device evidence in the private workbench.
+The operator reported a successful darwin Docker-to-local handoff with three
+turns and two synthetic models. The Mac checkout SHA was not reported.
+Reviewed checks/m11_docker.py at the parent SHA and reran checks/test_m11_live.py
+on Linux. The device check requires Docker teardown, Host restart and the same
+file and rule on both local turns. Local regressions cover switching while busy,
+owner isolation, and missing routes failing without fallback.
+
+M12 rehearsal, Linux x86_64, Rust 1.90.0, disposable loopback Host and SQLite.
+bash verify.sh and bash verify-harness.sh passed. cargo fmt --check passed.
+cargo test --locked passed 51 tests. No live service keys or user data.
+checks/test_m12_fixture.py and checks/test_m12_demo.py passed 3 tests. The real
+Host receives a synthetic meeting delegation, returns one result and persists
+review.md. Follow-ups from two offline responders require the original note
+and saved file. Missing owner, unfinished IDs including a blocked item, and
+cancellation verified. The second account does not receive the task.
+checks/test_m12.mjs passed 3 tests with simulated client DOMs, including explicit
+draft confirmation, retry, disconnect, second-client replay and cancellation.
+Ran bash run-m12.sh in a temporary interactive terminal. GET /harness returned 200
+with the new delegation control. Unauthenticated /api/me and /api/sessions returned
+401. A check before delegation reported pending. SIGINT ended the launcher cleanly.
+
+Pending: physical iPhone and Mac user experience, actual nodes with authorized
+GPT and Muse Spark model calls. No live provider verification or paid inference.

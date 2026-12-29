@@ -70,8 +70,8 @@ def server(handler, port=0):
 
 
 @contextmanager
-def host(folder, accounts, port, model, limit=10, routes=None):
-    env = dict(PORT='0', AGENT_OS_DB=str(folder / 'probe.db'),
+def host(folder, accounts, port, model, limit=10, routes=None, *, listen_port=0):
+    env = dict(PORT=str(listen_port), AGENT_OS_DB=str(folder / 'probe.db'),
                AGENT_OS_ACCOUNTS=json.dumps(accounts), AGENT_OS_MODEL_OWNER='first',
                AGENT_OS_MODEL_PORT=str(port), AGENT_OS_MODEL_NAME=model,
                AGENT_OS_MODEL_TIMEOUT_SECS=str(limit))

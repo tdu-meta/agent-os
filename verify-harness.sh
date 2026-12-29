@@ -13,4 +13,5 @@ python3 checks/test_harness_events.py
 python3 checks/test_m11_live.py
 python3 -m unittest discover -s checks -p 'test_m11_docker.py' -v
 python3 -m unittest discover -s checks -p 'test_m11_cli.py' -v
+python3 -m unittest discover -s checks -p 'test_m12_*.py' -v
 node checks/test_m12.mjs --binary runtime/Agent-OS-Runtime/target/debug/agent-os-runtime

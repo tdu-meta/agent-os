@@ -31,6 +31,7 @@ header{padding:14px 24px;border-bottom:1px solid var(--line)}
 #empty{margin:12dvh auto 0;text-align:center;color:var(--muted)}
 #empty h1{color:#203d39;margin-bottom:9px}
 article{max-width:88%;overflow-wrap:anywhere;margin-bottom:22px}
+article button{margin:8px 8px 0 0}
 article p,pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0}
 .mine{margin-left:auto;width:fit-content}.mine p{background:#e7f1ee;padding:10px 15px;border-radius:15px 3px 15px 15px}
 #jobs{background:#f1f8f6;color:var(--ink);font-size:14px;max-height:20dvh;overflow:auto;padding:8px 22px}
@@ -308,6 +309,21 @@ async function saveFile(v,text,button){
   }
  }
 }
+function draftReply(v,text){
+ if(view!==v||v.busy)return
+ if(!text.trim()||encoder.encode(text).length>16384){
+  $('notice').textContent='回复不能为空，最多 16 KB。请手动选取需要派发的内容。'
+  return
+ }
+ const input=$('text')
+ if(input.value&&input.value!==text&&!window.confirm('用这条回复替换当前草稿？'))return
+ let child='Reviewer'
+ for(let i=2;names.has(child);i++)child='Reviewer-'+i
+ $('childName').value=child
+ input.value=text
+ $('fileName').textContent=$('notice').textContent=''
+ setMode(true)
+}
 function receive(v,e){
  if(view!==v||e.session!==v.name||e.seq<=v.after)return
  v.after=e.seq
@@ -319,6 +335,7 @@ function receive(v,e){
  add(row,'small',[label[e.stage]||(mine?'你':e.role),'#'+e.task,r&&r.node+' / '+r.model].filter(Boolean).join(' · '))
  add(row,'p',e.text)
  if(e.stage==='answer'){
+  if(v.options.length)add(row,'button','用此回复派发').onclick=()=>draftReply(v,e.text)
   const save=add(row,'button','保存为 review.md')
   save.onclick=()=>saveFile(v,e.text,save)
  }
@@ -349,10 +366,10 @@ $('compose').onsubmit=async e=>{
  e.preventDefault()
  const v=view
  if(!v||v.busy||!v.options.length)return
- const node=$('node').value,model=$('model').value,text=$('text').value.trim()
  const delegate=!$('delegate').hidden,child=$('childName').value.trim()
+ const node=$('node').value,model=$('model').value,text=delegate?$('text').value:$('text').value.trim()
  const alert=msg=>$('notice').textContent=msg
- if(!text||encoder.encode(text).length>16384)return alert('消息不能为空，最多 16 KB')
+ if(!text.trim()||encoder.encode(text).length>16384)return alert('消息不能为空，最多 16 KB')
  if(!node||!model)return alert('请先选择节点和模型')
  if(delegate&&(!child||child===v.name||encoder.encode(child).length>128))return alert('请输入不同的子会话名称，最多 128 字节')
  const payload=delegate?{parent:v.name,session:child,text}:{session:v.name,kind:'model',text}

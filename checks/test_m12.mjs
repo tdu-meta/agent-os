@@ -17,7 +17,7 @@ const until=async fn=>{
  const end=Date.now()+4000
  while(!fn()){assert.ok(Date.now()<end,'UI did not reach expected state');await delay(20)}
 }
-async function client(key,fetch){
+async function client(key,fetch,confirm=()=>true){
  class E{
   children=[];value='';textContent=''
   replaceChildren(){this.children=[]}
@@ -29,7 +29,7 @@ async function client(key,fetch){
  }
  const els=Object.fromEntries([...html.matchAll(/ id="([^"]+)"/g)].map(m=>[m[1],new E()]))
  const doc={getElementById:id=>els[id],createElement:tag=>Object.assign(new E(),{tag})}
- const context={document:doc,window:{addEventListener(){},confirm(){return true}},crypto,AbortController,AbortSignal,URLSearchParams,
+ const context={document:doc,window:{addEventListener(){},confirm},crypto,AbortController,AbortSignal,URLSearchParams,
    Option:class{constructor(text,value){Object.assign(this,{text,value})}},
    TextEncoder,TextDecoder,fetch,setTimeout}
  runInNewContext(script,context)
@@ -67,6 +67,49 @@ test('Host token stays out of storage and URLs. Retry keeps the request ID.',asy
  c.leave.onclick()
  assert.equal(c.key.value,'')
  assert.equal(c.sessions.children.length,0)
+})
+
+test('Reply delegation protects drafts, waits for confirmation and ignores stale actions',async()=>{
+ const text='  会议记录\n受阻也算未完成。\n'
+ const writes=[]
+ let first=true,replace=false
+ const c=await client('fake-key',async(path,init)=>{
+  const current={node:'local-demo',model:'demo-A'}
+  let data=[]
+  if(init.method==='POST')writes.push([path,JSON.parse(init.body)])
+  if(path.includes('placement'))data={...current,available:true,options:[current],runs:[]}
+  if(path.includes('/me'))data={user_id:'a',role:'user'}
+  if(path.includes('/events?')){
+   if(!first)return new Promise(()=>{})
+   first=false
+   data=[text,'字'.repeat(5500)].map((text,i)=>({session:'main',seq:i+1,stage:'answer',text}))
+  }
+  return {ok:true,json:async()=>data}
+ },()=>replace)
+ const actions=()=>c.feed.children.flatMap(r=>r.children).filter(x=>x.textContent==='用此回复派发')
+ await until(()=>actions().length===2)
+ const [draft,oversize]=actions()
+ c.text.value='原草稿'
+ draft.onclick()
+ assert.equal(c.text.value,'原草稿')
+ replace=true
+ oversize.onclick()
+ assert.match(c.notice.textContent,/16 KB/)
+ assert.equal(c.text.value,'原草稿')
+ draft.onclick()
+ assert.equal(c.text.value,text)
+ assert.equal(c.childName.value,'Reviewer')
+ assert.equal(c.send.textContent,'确认派发')
+ assert.equal(writes.length,0)
+ await c.compose.onsubmit(submit)
+ assert.equal(writes[1][0],'/api/children')
+ assert.equal(writes[1][1].text,text)
+ assert.equal(writes[1][1].session,'Reviewer')
+ c.switch.value='other';c.switch.onchange()
+ c.text.value='新会话'
+ draft.onclick()
+ assert.equal(c.text.value,'新会话')
+ c.leave.onclick()
 })
 
 if(process.argv[2]==='--binary')test('Delegate, disconnect, resume on second client and switch models', {timeout:20000},async t=>{

@@ -69,6 +69,8 @@ r3 基线的 Rust 共 29 项，其中 4 项是多用户真实进程测试，覆�
 
 ## M8–M12 · 自建 Harness
 
+**在本人 Mac 上使用 ChatGPT 订阅**。先运行 `bash run-chatgpt.sh`，按提示登录并确认一次短码测试。通过后可用 `bash run-chatgpt.sh --workspace` 打开本机工作区。无需 API Key。每轮独立选择节点、账号和模型。见 [Account 与订阅验收](ACCOUNT.md)。
+
 [开发计划与逐项验收](HARNESS.md) · [工作台依赖图](https://agent-os-lab.tfang-du.chatgpt.site/#milestones) · [原始草图](https://agent-os-sketchroom.tfang-du.chatgpt.site/?board=e580911a-a0b8-4cd3-8346-63a6c8294137)
 
 [M8](M8.md) 使用节点侧 Python Harness 和模型 SDK，[M9](M9.md) 由 Rust Host 持久化会话检查点及个人记忆。[M10](M10.md) 增加子会话和结果回传，[M11](M11.md) 支持逐轮切换执行节点与模型。[M12](M12.md) 的 /harness 界面可用两个模拟客户端复验。

@@ -17,10 +17,12 @@ pub struct Input {
     pub text: String,
     #[serde(default)]
     pub hold_ms: i64,
+    pub placement: Option<crate::placement::Expected>,
 }
 impl Input {
     pub fn valid(&self) -> bool {
-        valid_name(&self.session)
+        (self.placement.is_none() || self.kind == "model")
+            && valid_name(&self.session)
             && valid_name(&self.request_id)
             && !self.text.trim().is_empty()
             && self.text.len() <= 16384
@@ -231,6 +233,12 @@ pub(super) fn submit_inner(
         )
         .optional()?;
     if let Some((id, k, body, ms)) = old {
+        if owner.is_some()
+            && input.kind == "model"
+            && !crate::placement::confirmed(&tx, id, input.placement.as_ref())?
+        {
+            return Ok(None);
+        }
         return Ok(
             (k == input.kind && body == input.text && ms == input.hold_ms).then_some(Receipt {
                 task: id,
@@ -266,6 +274,9 @@ pub(super) fn submit_inner(
     let id = tx.last_insert_rowid();
     if owner.is_some() && input.kind == "model" {
         crate::placement::snapshot(&tx, id)?;
+        if !crate::placement::confirmed(&tx, id, input.placement.as_ref())? {
+            return Ok(None);
+        }
     }
     log(&tx, id, "User", "submitted", &input.text, 0)?;
     if input.kind == "dispatch" {

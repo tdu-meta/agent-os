@@ -50,23 +50,24 @@ class Live(unittest.TestCase):
 
     def test_gate_no_fallback_or_replay(self):
         called = []
-        def lost(step, model, prompt):
+        def lost(step, model, prompt, account):
             called.append(step)
             raise TimeoutError('sensitive')
         gate = Gate(GPT, lost)
+        expected = dict(account='openai-api', session_name='Reviewer')
         context = dict(prompt=gate.note, session_note=gate.note, review_md=None)
         for node, model, data in [('Mac', GPT, context), ('Docker', MODEL, context),
                                   ('Docker', GPT, dict(context, prompt='free text')),
                                   ('Docker', GPT, dict(context, session_note='other'))]:
             with self.assertRaises(ValueError):
-                gate.turn(1, node, model, data)
+                gate.turn(1, node, model, data, **expected)
         self.assertFalse(called)
         with self.assertRaises(RuntimeError):
-            gate.turn(1, 'Docker', GPT, context)
+            gate.turn(1, 'Docker', GPT, context, **expected)
         self.assertNotIn('sensitive', gate.error)
         for task in [1, 2]:
             with self.assertRaises(ValueError):
-                gate.turn(task, 'Docker', GPT, context)
+                gate.turn(task, 'Docker', GPT, context, **expected)
         self.assertEqual(called, [0])
 
     @patch.dict(os.environ, {}, clear=True)
@@ -87,7 +88,8 @@ class Live(unittest.TestCase):
         table = '\n'.join(gate.note.splitlines()[1:])
         ids = [line.split()[0] for line in table.splitlines()[-3:]]
         with session(gate, delay=0.5) as (api, user_token):
-            request = dict(parent='main', session='Reviewer', request_id='send', text=gate.note)
+            request = dict(parent='main', session='Reviewer', request_id='send', text=gate.note,
+                           placement=dict(node='Docker', model=GPT, account='openai-api'))
             api(1, 'children', request, 403)
             self.assertFalse(requests)
             api(0, 'children', request, 202)
@@ -96,15 +98,18 @@ class Live(unittest.TestCase):
             self.assertIn('保存', progress(gate, api))
             self.assertEqual(len(requests), 1)
             def ask(question, key, stage='answer'):
-                task = api(0, 'messages', dict(session='Reviewer', kind='model',
-                                               request_id=key, text=question), 202)['task']
+                active = api(0, 'placement?session=Reviewer')
+                message = dict(session='Reviewer', kind='model', request_id=key, text=question)
+                if active.get('account'):
+                    message['placement'] = {k:active[k] for k in ('node','model','account')}
+                task = api(0, 'messages', message, 202)['task']
                 return wait(api, 'Reviewer', stage, task)
-            api(0, 'placement', dict(session='Reviewer', node='Mac', model=GPT))
+            api(0, 'placement', dict(session='Reviewer', node='Mac', model=GPT, account='openai-api'))
             ask(QUESTIONS[0], 'missing-file', 'failed')
             self.assertEqual(len(requests), 1)
             api(0, 'resources', dict(session='Reviewer', kind='artifact', name='review.md', value=table))
             self.assertEqual(ask(QUESTIONS[0], 'followup'), ids[1])
-            api(0, 'placement', dict(session='Reviewer', node='Mac', model=MODEL))
+            api(0, 'placement', dict(session='Reviewer', node='Mac', model=MODEL, account='meta-api'))
             self.assertEqual(ask(QUESTIONS[1], 'final'), ' '.join(ids[1:]))
             self.assertIn('三轮回传核对通过', progress(gate, api))
             ask(QUESTIONS[1], 'again', 'failed')

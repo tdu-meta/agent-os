@@ -25,15 +25,18 @@ from m12_docker_sdk import prepare_worker
 from m12_fixture import sample
 from m12_tailscale import phone_config, serve_phone
 
-GPT = 'gpt-5-mini'
+GPT = 'gpt-6.1-terra'
 QUESTIONS = ('谁缺负责人', '未完成编号')
 
 
 class Gate:
     """A single disposable verification session. A spent attempt cannot be reclaimed."""
-    def __init__(self, gpt, execute):
+    def __init__(self, gpt, execute, *, mac_account="openai-api"):
         self.note = sample()
-        self.routes = [('Docker', gpt), ('Mac', gpt), ('Mac', MODEL)]
+        if mac_account not in ('openai-api', 'chatgpt'):
+            raise ValueError()
+        self.routes = [('Docker', gpt, 'openai-api'), ('Mac', gpt, mac_account),
+                       ('Mac', MODEL, 'meta-api')]
         self.execute = execute
         self.token = secrets.token_hex(32)
         self.lock = threading.Lock()
@@ -80,17 +83,17 @@ class Gate:
         ids = [line.split()[0] for line in lines[-2:]]
         return re.split(r'[、,，\s]+', reply.strip()) == ids[:step]
 
-    def turn(self, task, node, model, context):
+    def turn(self, task, node, model, context, *, account, session_name):
         with self.lock:
             step = len(self.results)
             if (self.active or self.error or step >= 3 or task in self.spent
-                    or (node, model) != self.routes[step]):
+                    or session_name != 'Reviewer' or (node, model, account) != self.routes[step]):
                 raise ValueError()
             prompt = self.prepare(step, context)
             self.spent.add(task)
             self.active = True
         try:
-            reply = self.execute(step, model, prompt)
+            reply = self.execute(step, model, prompt, account)
             if not self.validate(step, reply):
                 self.error = f'第 {step + 1} 轮返回的表格或编号与预期不符。'
                 raise ValueError()
@@ -129,11 +132,12 @@ class Bridge(Handler):
                 raise ValueError()
             req = json.loads(self.rfile.read(size))
             msg = req['messages'][0]
-            if (req.get('stream') is not False or req != dict(session='Reviewer',
+            if (req.get('stream') is not False or req != dict(session=req['session'], account=req['account'],
                     node=req['node'], model=req['model'], stream=False,
                     messages=[dict(role='user', content=msg['content'])])):
                 raise ValueError()
-            result = gate.turn(int(task), req['node'], req['model'], json.loads(msg['content']))
+            result = gate.turn(int(task), req['node'], req['model'], json.loads(msg['content']),
+                               account=req['account'], session_name=req['session'])
         except (KeyError, IndexError, TypeError, ValueError, RecursionError, RuntimeError):
             return self.reply(409, '')
         body = dict(choices=[dict(message=dict(role='assistant', content=result))])
@@ -149,13 +153,13 @@ def session(gate, port=0, phone_dns=None, *, delay=12):
         sdk.daemon_threads = False
         sdk.gate = gate
         local.note, local.delay = gate.note, delay
-        routes = [dict(node=n, model=m, port=sdk.server_port) for n, m in gate.routes]
+        routes = [dict(node=n, model=m, account=a, port=sdk.server_port) for n, m, a in gate.routes]
         routes.append(dict(node='local-demo', model='demo-A', port=local.server_port))
         with host(Path(folder), accounts, local.server_port, 'sample', limit=120,
                   routes=routes, listen_port=port, phone_dns=phone_dns,
                   sdk=(sdk.server_port, gate.token)) as api:
             seed(api, gate.note)
-            api(0, 'placement', dict(session='main', node='Docker', model=gate.routes[0][1]))
+            api(0, 'placement', dict(session='main', node='Docker', model=gate.routes[0][1], account='openai-api'))
             gate.host_api = api
             yield api, accounts[0]['token']
 
@@ -189,24 +193,33 @@ def progress(gate, api):
                 if len(results) == 1 else '请保持 Mac，改用 Muse Spark 问「未完成编号」。')
     cp = api(0, 'checkpoint?session=Reviewer')
     runs = api(0, 'placement?session=Reviewer')['runs']
-    routes = {r['task']: (r['node'], r['model']) for r in runs}
+    routes = {r['task']: (r['node'], r['model'], r.get('account', '')) for r in runs}
     slow = {r['task'] for r in events if r['stage'] == 'submitted' and r['text'] == '测试取消'
-            and routes.get(r['task']) == ('local-demo', 'demo-A')}
+            and routes.get(r['task']) == ('local-demo', 'demo-A', '')}
     cancelled = any(e['stage'] == 'cancelled' and e['task'] in slow for e in events)
     if (cp['review_md'] != results[0][1] or cp['session_note'] != gate.note
             or [routes.get(t) for t, _ in results] != gate.routes):
         return '三轮交付或文件核对尚未通过。请检查 Reviewer。'
     return ('三轮回传核对通过 · Docker → Mac · ' + gate.routes[0][1] + ' → ' + MODEL
-            + ' · 1 次汇总 · 文件与规则一致 · 取消记录'
+            + ' · ' + ' → '.join(r[2] for r in gate.routes) + ' · 1 次汇总 · 文件与规则一致 · 取消记录'
             + ('已确认' if cancelled else '待确认'))
 
 
-def providers(worker, openai_key, meta_key, *, transport=None):
-    def execute(step, model, prompt):
+def providers(worker, openai_key, meta_key, *, transport=None, subscription=None):
+    def execute(step, model, prompt, account):
+        authorized = ('openai-api', 'chatgpt' if subscription is not None else 'openai-api', 'meta-api')
+        if step not in (0, 1, 2) or account != authorized[step]:
+            raise ValueError('account_mismatch')
         if step == 0:
             return worker(model, openai_key, prompt)
-        provider = (openai_model(model, openai_key, transport=transport) if step == 1
-                    else muse_model(model, meta_key, transport=transport))
+        if step == 1 and subscription is not None:
+            from harness.chatgpt_model import chatgpt_model
+            plan, choices = subscription
+            provider = chatgpt_model(model, plan, choices, transport=transport)
+        elif step == 1:
+            provider = openai_model(model, openai_key, transport=transport)
+        else:
+            provider = muse_model(model, meta_key, transport=transport)
         return asyncio.run(run_turn(provider, prompt, max_steps=1, timeout=55))
     return execute
 
@@ -216,19 +229,39 @@ def main():
     parser.add_argument('--allow-metered', action='store_true', required=True)
     parser.add_argument('--tailscale', action='store_true')
     parser.add_argument('--gpt-model', default=GPT)
+    parser.add_argument('--mac-account', choices=['openai-api', 'chatgpt'], default='openai-api')
     args = parser.parse_args()
     check(re.fullmatch(r'gpt-[A-Za-z0-9._-]{1,90}', args.gpt_model), '请指定可用的 GPT 模型 ID')
     check(sys.stdin.isatty() and sys.stdout.isatty(), '请使用交互式终端，不要重定向或录屏。')
     check(not os.getenv('OPENAI_LOG') and not os.getenv('OPENAI_CUSTOM_HEADERS'),
           '请关闭 OPENAI_LOG 和 OPENAI_CUSTOM_HEADERS。')
     # Remove the keys before calling any Docker or Tailscale subprocess.
+    os.environ.pop('SSLKEYLOGFILE', None)
     os.environ.pop('OPENAI_ADMIN_KEY', None)
     gpt_key = os.environ.pop('OPENAI_API_KEY', '')
     meta_key = os.environ.pop('MODEL_API_KEY', '')
-    print(f'实际计费 · 最多 3 次请求：Docker / {args.gpt_model}、Mac / {args.gpt_model}、Mac / {MODEL}。')
+    use_plan = args.mac_account == 'chatgpt'
+    check(not use_plan or sys.platform == 'darwin', '订阅验收仅限本人 Mac 本机运行。')
+    print(f'最多 3 次请求：Docker / OpenAI API / {args.gpt_model}、'
+          f'Mac / {args.mac_account} / {args.gpt_model}、Mac / Meta API / {MODEL}。')
+    if use_plan:
+        print('第二轮仅用本人已连接的 ChatGPT 订阅。请勿共享工作区或登录令牌。')
+        print('可能消耗已授权的 ChatGPT credits。管理用量 https://chatgpt.com/settings/usage')
     print('OpenAI 和 Meta 将收到合成记录。首轮 GPT 表格会交给 Meta。容器将使用 GPT 密钥。')
     print('价格由各自账号决定。取消或超时可能已经计费。')
     check(input('同意本次调用请输入 RUN，其他输入退出：').strip() == 'RUN', '已退出，未调用模型。')
+    subscription = None
+    if use_plan:
+        from harness.chatgpt_auth import LocalPlan
+        from harness.chatgpt_model import models
+        from harness import TurnError
+        plan = LocalPlan()
+        try:
+            choices = models(plan)
+        except (TurnError, RuntimeError):
+            raise RuntimeError('无法读取订阅模型，请先运行 bash run-chatgpt.sh。未调用模型。') from None
+        check(args.gpt_model in choices, '该模型不在订阅列表。请选择两个账号都支持的 --gpt-model。')
+        subscription = (plan, choices)
     phone = phone_config(PORT) if args.tailscale else None
     print('准备本机 Docker 临时执行环境，首次构建可能需要几分钟。', flush=True)
     worker = prepare_worker()
@@ -238,15 +271,16 @@ def main():
         meta_key = meta_key or getpass.getpass('Meta Model API key（隐藏输入）：')
     check(all(k and k.isascii() and k.isprintable() and ' ' not in k for k in (gpt_key, meta_key))
           and gpt_key != meta_key, '需要两个不同的有效密钥。')
-    gate = Gate(args.gpt_model, providers(worker, gpt_key, meta_key))
+    execute = providers(worker, gpt_key, meta_key, subscription=subscription)
+    gate = Gate(args.gpt_model, execute, mac_account=args.mac_account)
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, signal.default_int_handler)
     with session(gate, PORT, phone[1] if phone else None) as (api, token), serve_phone(phone, PORT):
         print(f'Mac · http://{IP}:{PORT}/harness')
         print('临时登录令牌，只在上述工作区输入，不要分享：', token)
         print('手机 Main Chat → 用此回复派发 → 保持 Reviewer 和原文 → 确认派发。')
-        print('Mac 在 Reviewer 保存首轮回复为 review.md → 切换 Mac → 问「谁缺负责人」。')
-        print('同一会话改选 Muse Spark → 问「未完成编号」。')
+        print(f'在 Reviewer 保存首轮回复为 review.md → Mac / {args.mac_account} → 问「谁缺负责人」。')
+        print('同一会话改选 Meta API / Muse Spark → 问「未完成编号」。')
         print('手机重新打开 Reviewer，选 local-demo → 发送「测试取消」并取消。')
         while True:
             input('回车核对。Ctrl+C 结束并清除临时库。')

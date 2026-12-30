@@ -12,6 +12,7 @@ fn msg(session: &str, key: &str, kind: &str, text: &str, hold: i64) -> Input {
         kind: kind.into(),
         text: text.into(),
         hold_ms: hold,
+        placement: None,
     }
 }
 fn start(c: &Connection) -> i64 {

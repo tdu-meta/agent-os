@@ -1,0 +1,35 @@
+Agent OS / CoS round 20
+Parent 32a29774534c490b4a5afa4c91ba5c810120144a
+
+Eligibility evidence, reviewed 2026-12-29 Pacific
+https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt
+https://developers.openai.com/siwc/token-sharing-open-source
+https://openai.com/policies/sign-in-with-chatgpt-terms/
+The cookbook explicitly includes personal projects that run locally. The
+scope here is the operator's own local installation. No general approval
+for a hosted private service, account sharing or unattended plan use.
+The test of a particular person's grant and subscription is still pending.
+
+Clean private-tree checkout. Linux x86_64, Python 3.12.16, Rust 1.90.0.
+bash -n run-chatgpt.sh and bash -n run-m12-live.sh passed.
+bash run-chatgpt.sh --check from a clean virtual environment passed 8 auth
+and 8 account tests. Real local callback and signed synthetic ID tokens.
+No personal data, live identity provider or model requests. The pinned SDK
+received mock streams and the real Rust Host used a temporary SQLite DB.
+Checks include declined consent, no plan permission, reauthorization,
+refresh, account binding, revocation, catalog visibility, lookup and
+confirmation of a random challenge with account, node and model, synthetic
+handoff across three account aliases, isolation, no redirects or metered
+fallback, partial streams, final-only content and quota failures.
+
+bash verify.sh passed.
+(cd runtime/Agent-OS-Runtime && cargo fmt --check && cargo test --locked)
+passed 58 Rust tests, including migration and transaction-level validation
+of the original account on retry and on a second device changing settings.
+bash verify-harness.sh passed with pinned dependencies, including 20 M8
+and 21 M12 Python cases and 6 M12 Node UI cases in a simulated DOM.
+bash run-m12-live.sh --check passed 21 tests. No skipped tests counted.
+
+Live Mac OAuth consent, actual account allowance, true model output, UI on
+physical devices, Docker SDK execution and the complete mixed provider path
+remain unverified. See ACCOUNT.md and M12.md. M12 remains in validation.

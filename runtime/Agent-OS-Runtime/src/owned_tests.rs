@@ -22,6 +22,7 @@ fn msg(session: &str, text: &str) -> db::Input {
         kind: "ask".into(),
         text: text.into(),
         hold_ms: 0,
+        placement: None,
     }
 }
 

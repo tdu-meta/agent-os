@@ -88,6 +88,9 @@ pub(crate) async fn answer(
         if req.sdk {
             body["node"] = json!(req.node);
             body["session"] = json!(req.session);
+            if !req.account.is_empty() {
+                body["account"] = json!(req.account);
+            }
         }
         let payload = serde_json::to_vec(&body).map_err(|_| Failure::InvalidResponse)?;
         let request = format!(

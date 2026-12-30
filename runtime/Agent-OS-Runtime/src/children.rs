@@ -15,7 +15,10 @@ pub(crate) fn init(c: &Connection) -> Result<()> {
 }
 
 const MISSING: Failure = (StatusCode::NOT_FOUND, "未找到会话关系");
-const CONFLICT: Failure = (StatusCode::CONFLICT, "会话已存在或请求编号已使用");
+const CONFLICT: Failure = (
+    StatusCode::CONFLICT,
+    "会话已存在、请求编号已使用或执行设置已变更",
+);
 const INVALID: Failure = (StatusCode::BAD_REQUEST, "请检查会话名、请求编号和消息内容");
 
 #[derive(Deserialize)]
@@ -65,6 +68,7 @@ pub(crate) struct Create {
     session: String,
     request_id: String,
     text: String,
+    placement: Option<placement::Expected>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +78,7 @@ pub(crate) struct Message {
     to: String,
     request_id: String,
     text: String,
+    placement: Option<placement::Expected>,
 }
 
 type Receipt = std::result::Result<(StatusCode, Json<Value>), Failure>;
@@ -91,6 +96,7 @@ pub(crate) async fn create(
             to: q.session,
             request_id: q.request_id,
             text: q.text,
+            placement: q.placement,
         },
         true,
     )
@@ -189,6 +195,11 @@ fn enqueue(
         )
         .optional()?;
     if let Some(previous) = old {
+        if let Some(task) = previous {
+            if !placement::confirmed(&tx, task, m.placement.as_ref())? {
+                return Ok(Err(CONFLICT));
+            }
+        }
         let d = depth(&tx, &to)?;
         return Ok(previous
             .map(|id| json!({"task":id,"session":m.to,"depth":d,"duplicate":true}))
@@ -236,6 +247,9 @@ fn enqueue(
     )?;
     let task = tx.last_insert_rowid();
     placement::snapshot(&tx, task)?;
+    if !placement::confirmed(&tx, task, m.placement.as_ref())? {
+        return Ok(Err(CONFLICT));
+    }
     tx.execute(
         "INSERT INTO session_messages(sender_task,receiver_task) VALUES(?1,?2)",
         params![source, task],
@@ -321,6 +335,7 @@ mod tests {
                 to: "Reviewer".into(),
                 request_id: "r".into(),
                 text: "notes".into(),
+                placement: None,
             };
             for uid in ["alice", "bob"] {
                 assert_eq!(enqueue(c, uid, &m, true)?.unwrap()["duplicate"], false);

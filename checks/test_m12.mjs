@@ -83,16 +83,98 @@ test('Host token stays out of storage and URLs. Retry keeps the request ID.',asy
   return {ok:true,json:async()=>data}
  })
  c.text.value='please review'
+ assert.equal(c.billing.hidden,true)
+ assert.equal(c.planUsage.hidden,true)
  c.mode.onclick()
  await c.compose.onsubmit(submit)
  assert.ok(c.notice.textContent)
  await c.compose.onsubmit(submit)
  assert.deepEqual(sent[0],sent[1])
  assert.equal(sent[0].session,'Reviewer')
+ assert.ok(!('placement' in sent[0]))
  assert.equal(c.text.value,'')
  c.leave.onclick()
  assert.equal(c.key.value,'')
  assert.equal(c.sessions.children.length,0)
+})
+
+test('Account follows the draft and retry. Changing node never silently bills the API.',async()=>{
+ const subscription={node:'Mac',account:'chatgpt',model:'GPT'}
+ const api={...subscription,account:'openai-api'}
+ const docker={...api,node:'Docker'}
+ const catalog=[api,docker,subscription,{...api,model:'GPT-API'},{...subscription,model:'GPT-plan'}]
+ const writes=[]
+ let first=true,current=subscription
+ const c=await client('fake-key',async(path,init)=>{
+  let data=[]
+  if(path.includes('/me'))data={user_id:'a',role:'user'}
+  if(path.includes('/placement?'))data={...current,available:true,options:catalog,runs:[{task:1,...subscription}]}
+  if(path.includes('/events?')){
+   if(!first)return new Promise(()=>{})
+   first=false
+   data=[{session:'main',seq:1,task:1,stage:'answer',text:'response'}]
+  }
+  if(init.method==='POST'){
+   writes.push([path,JSON.parse(init.body)])
+   if(path!=='/api/placement')throw new Error('lost reply')
+  }
+  return {ok:true,json:async()=>data}
+ })
+ await until(()=>feed(c).includes('response'))
+ assert.match(c.feed.children[0].children[0].textContent,/Mac .*ChatGPT 订阅 .*GPT/)
+ assert.equal(c.billing.hidden,false)
+ assert.equal(c.billing.value,'chatgpt')
+ assert.equal(c.planUsage.hidden,false)
+ assert.deepEqual(c.model.children.map(x=>x.value),['GPT','GPT-plan'])
+ c.text.value='repeat safely'
+ await c.compose.onsubmit(submit)
+ assert.deepEqual(writes[0],['/api/placement',{session:'main',...subscription}])
+ assert.equal(writes[1][0],'/api/messages')
+ assert.deepEqual(writes[1][1].placement,subscription)
+ current=api // another browser changed the default while the result was unknown
+ c.switch.value='other';c.switch.onchange()
+ await until(()=>c.billing.value==='openai-api')
+ c.switch.value='main';c.switch.onchange()
+ await until(()=>c.billing.value==='chatgpt')
+ await c.compose.onsubmit(submit)
+ assert.deepEqual(writes[1],writes[3])
+ c.billing.value='openai-api';c.billing.onchange()
+ assert.equal(c.planUsage.hidden,true)
+ assert.deepEqual(c.model.children.map(x=>x.value),['GPT','GPT-API'])
+ await c.compose.onsubmit(submit)
+ assert.deepEqual(writes[5][1].placement,api)
+ assert.notEqual(writes[1][1].request_id,writes[5][1].request_id)
+ c.billing.value='chatgpt';c.billing.onchange()
+ c.node.value='Docker';c.node.onchange()
+ assert.equal(c.billing.value,'')
+ assert.equal(c.planUsage.hidden,true)
+ assert.equal(c.send.disabled,true)
+ await c.compose.onsubmit(submit)
+ assert.equal(writes.length,6)
+ c.billing.value='openai-api';c.billing.onchange()
+ assert.equal(c.send.disabled,false)
+ c.mode.onclick()
+ await c.compose.onsubmit(submit)
+ assert.equal(writes[7][0],'/api/children')
+ assert.deepEqual(writes[7][1].placement,docker)
+ c.leave.onclick()
+ assert.equal(c.billing.children.length,0)
+})
+
+test('Unavailable subscription never defaults to the metered route with the same model',async()=>{
+ const c=await client('fake-key',async(path,init)=>{
+  assert.equal(init.method,'GET')
+  if(path.includes('/events?'))return new Promise(()=>{})
+  const current={node:'Mac',model:'GPT',account:'chatgpt'}
+  const data=path.includes('/placement?')?{...current,available:false,options:[{...current,account:'openai-api'}],runs:[]}:
+    path.includes('/me')?{user_id:'a',role:'user'}:[]
+  return {ok:true,json:async()=>data}
+ })
+ assert.equal(c.send.disabled,true)
+ assert.equal(c.node.value,'')
+ assert.equal(c.billing.value,'')
+ assert.match(c.notice.textContent,/不可用/)
+ c.leave.onclick()
 })
 
 test('Reply delegation protects drafts, waits for confirmation and ignores stale actions',async()=>{
@@ -143,7 +225,7 @@ if(process.argv[2]==='--binary')test('Delegate, disconnect, resume on second cli
  let release, releaseFourth
  const fourth=new Promise(done=>{releaseFourth=done})
  const gate=new Promise(done=>{release=done})
- const model=createServer(async(req,res)=>{
+ const respond=async(req,res)=>{
   let raw=''
   for await(const chunk of req)raw+=chunk
   calls.push(JSON.parse(raw))
@@ -152,23 +234,28 @@ if(process.argv[2]==='--binary')test('Delegate, disconnect, resume on second cli
   const body=JSON.stringify({choices:[{message:{role:'assistant',content:'response '+calls.length}}]})
   res.writeHead(200,{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body),'Connection':'close'})
   res.end(body)
- })
+ }
+ const model=createServer(respond),sdk=createServer(respond)
  model.listen(0,'127.0.0.1')
  await once(model,'listening')
+ sdk.listen(0,'127.0.0.1')
+ await once(sdk,'listening')
  const port=model.address().port
  const accounts=['admin','user'].map(role=>({user_id:role,role,token:crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','')}))
  const key=accounts[0].token
  const folder=mkdtempSync(resolve(tmpdir(),'aos-m12-'))
- const routes=[{node:'Docker',model:'GPT',port},{node:'Mac',model:'GPT',port},{node:'Mac',model:'Spark',port}]
+ const routes=[{node:'Docker',model:'GPT',port},{node:'Mac',model:'GPT',port},{node:'Mac',model:'Spark',port},
+  ...['openai-api','chatgpt'].map(account=>({node:'Mac',account,model:'GPT-check',port:sdk.address().port}))]
  const host=spawn(resolve(process.argv[3]),[],{cwd:folder,env:{PORT:'0',AGENT_OS_DB:resolve(folder,'host.db'),
    AGENT_OS_ACCOUNTS:JSON.stringify(accounts),AGENT_OS_MODEL_OWNER:'admin',AGENT_OS_MODEL_PORT:String(port),
+   AGENT_OS_SDK_PORT:String(sdk.address().port),AGENT_OS_SDK_TOKEN:'a'.repeat(64),
    AGENT_OS_MODEL_NAME:'demo',AGENT_OS_MODEL_ROUTES:JSON.stringify(routes)},stdio:['ignore','pipe','inherit']})
  const clients=[]
  t.after(async()=>{
   release();releaseFourth()
   for(const c of clients)c.leave.onclick()
   if(host.exitCode===null&&host.signalCode===null){const done=once(host,'close');host.kill();await done}
-  model.close()
+  model.close();sdk.close()
   rmSync(folder,{recursive:true,force:true})
  })
  const [chunk]=await once(host.stdout,'data')
@@ -222,4 +309,33 @@ if(process.argv[2]==='--binary')test('Delegate, disconnect, resume on second cli
  await until(()=>feed(b).some(text=>text.includes('任务已取消')))
  releaseFourth()
  assert.ok(!feed(b).includes('response 4'))
+ // Race another browser on the same session, same model, different account.
+ let race=true
+ const c=await client(key,async(path,opts)=>{
+  const result=await http(path,opts)
+  if(race&&path==='/api/placement'){
+   race=false
+   const changed=await http(path,{...opts,body:JSON.stringify({...JSON.parse(opts.body),account:'openai-api'})})
+   assert.equal(changed.status,200)
+  }
+  return result
+ });clients.push(c)
+ c.node.value='Mac';c.node.onchange()
+ c.billing.value='chatgpt';c.billing.onchange()
+ assert.equal(c.model.value,'GPT-check')
+ c.text.value='use my plan'
+ await c.compose.onsubmit(submit)
+ assert.match(c.notice.textContent,/冲突/)
+ assert.equal(calls.length,4)
+ assert.equal(c.billing.value,'chatgpt')
+ await c.compose.onsubmit(submit)
+ await until(()=>feed(c).includes('response 5'))
+ assert.equal(calls[4].account,'chatgpt')
+ c.mode.onclick();c.childName.value='Plan-review';c.text.value='check'
+ await c.compose.onsubmit(submit)
+ await until(()=>feed(c).includes('response 6'))
+ assert.equal(calls[5].account,'chatgpt')
+ c.switch.value='Plan-review';c.switch.onchange()
+ await until(()=>c.billing.value==='chatgpt')
+ assert.equal(c.model.value,'GPT-check')
 })

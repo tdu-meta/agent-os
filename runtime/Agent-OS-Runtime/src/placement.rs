@@ -15,10 +15,28 @@ use std::{env, sync::OnceLock};
 struct Route {
     node: String,
     model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    account: String,
     #[serde(skip_serializing)]
     port: u16,
     #[serde(skip)]
     sdk: bool,
+}
+impl Route {
+    fn matches(&self, node: &str, model: &str, account: &str) -> bool {
+        self.node == node && self.model == model && self.account == account
+    }
+
+    // Only public account labels are allowed. A plan request must reach
+    // the owner's local SDK adapter, never an arbitrary node or legacy port.
+    fn permitted(&self) -> bool {
+        match self.account.as_str() {
+            "" => true,
+            "chatgpt" => self.sdk && self.node == "Mac",
+            "openai-api" | "meta-api" => self.sdk,
+            _ => false,
+        }
+    }
 }
 static ROUTES: OnceLock<Vec<Route>> = OnceLock::new();
 
@@ -40,19 +58,25 @@ pub(crate) fn configure(local: Option<&Local>) -> std::result::Result<(), &'stat
     let mut all = vec![Route {
         node: "host".into(),
         model: local.name.clone(),
+        account: String::new(),
         port: local.port,
         sdk: false,
     }];
     for mut r in extra {
+        r.sdk = Some(r.port) == sdk_port;
         if !db::valid_name(&r.node)
             || !db::valid_name(&r.model)
             || r.port == 0
             || all.len() >= 32
-            || all.iter().any(|a| a.node == r.node && a.model == r.model)
+            || !r.permitted()
+            || all.iter().any(|a| {
+                a.node == r.node
+                    && a.model == r.model
+                    && (a.account == r.account || a.account.is_empty() || r.account.is_empty())
+            })
         {
             return Err(BAD);
         }
-        r.sdk = Some(r.port) == sdk_port;
         all.push(r);
     }
     ROUTES.set(all).map_err(|_| BAD)
@@ -66,13 +90,29 @@ pub(crate) fn init(c: &Connection) -> Result<()> {
       task INTEGER PRIMARY KEY REFERENCES tasks(id), node TEXT NOT NULL, model TEXT NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS sdk_turn(
       task INTEGER PRIMARY KEY REFERENCES tasks(id),
-      dispatched INTEGER NOT NULL DEFAULT 0 CHECK(dispatched IN (0,1))) STRICT;")
+      dispatched INTEGER NOT NULL DEFAULT 0 CHECK(dispatched IN (0,1))) STRICT;")?;
+    // Existing tasks retain the empty legacy account. Never infer a plan or
+    // billing account during upgrade, even if node and model match.
+    for table in ["session_placement", "turn_placement"] {
+        let exists: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name='account')",
+            [table],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            c.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN account TEXT NOT NULL DEFAULT ''
+                 CHECK(account IN ('','chatgpt','openai-api','meta-api'))"
+            ))?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn inherit(c: &Connection, parent: &str, child: &str) -> Result<()> {
     c.execute(
         "INSERT INTO session_placement
-      SELECT b.storage_key,p.node,p.model FROM session_placement p
+      SELECT b.storage_key,p.node,p.model,p.account FROM session_placement p
       JOIN owned_sessions a USING(storage_key)
       JOIN owned_sessions b ON b.owner_id=a.owner_id
       WHERE a.storage_key=?1 AND b.storage_key=?2
@@ -88,22 +128,57 @@ pub(crate) fn snapshot(c: &Connection, task: i64) -> Result<()> {
         return Ok(());
     };
     let default = &routes[0];
-    let selected: Option<(String, String)> = c
+    let selected: Option<(String, String, String)> = c
         .query_row(
             "INSERT INTO turn_placement
-      SELECT id,COALESCE(p.node,?2),COALESCE(p.model,?3)
+      SELECT id,COALESCE(p.node,?2),COALESCE(p.model,?3),COALESCE(p.account,'')
       FROM tasks t LEFT JOIN session_placement p ON p.storage_key=t.session
-      WHERE t.id=?1 AND t.kind='model' RETURNING node, model",
+      WHERE t.id=?1 AND t.kind='model' RETURNING node, model, account",
             params![task, default.node, default.model],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
     // Freeze the authorization boundary too. Reconfiguring an adapter on
     // restart must never upgrade queued synthetic turns to paid SDK calls.
-    if selected.is_some_and(|(n, m)| routes.iter().any(|r| r.sdk && r.node == n && r.model == m)) {
+    if selected.is_some_and(|(n, m, a)| routes.iter().any(|r| r.sdk && r.matches(&n, &m, &a))) {
         c.execute("INSERT INTO sdk_turn(task) VALUES(?1)", [task])?;
     }
     Ok(())
+}
+
+// The device confirms the intended billing source in the same request as
+// the message. Another device can change session placement between HTTP calls.
+// Evaluate against the saved turn for retries, never a later session setting.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Expected {
+    node: String,
+    model: String,
+    account: String,
+}
+
+pub(crate) fn confirmed(c: &Connection, task: i64, expected: Option<&Expected>) -> Result<bool> {
+    let binding = c
+        .query_row(
+            "SELECT node,model,account FROM turn_placement WHERE task=?1",
+            [task],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(match (binding, expected) {
+        (None, None) => true,
+        (Some((_, _, account)), None) => account.is_empty(),
+        (Some((node, model, account)), Some(e)) => {
+            e.node == node && e.model == model && e.account == account
+        }
+        (None, Some(_)) => false,
+    })
 }
 
 #[derive(Deserialize)]
@@ -117,6 +192,8 @@ pub(crate) struct Selection {
     session: String,
     node: String,
     model: String,
+    #[serde(default)]
+    account: String,
 }
 
 pub(crate) async fn get(
@@ -131,13 +208,13 @@ pub(crate) async fn put(
     Extension(s): Extension<Subject>,
     Json(q): Json<Selection>,
 ) -> std::result::Result<Json<Value>, Failure> {
-    access(h, s, q.session, Some((q.node, q.model))).await
+    access(h, s, q.session, Some((q.node, q.model, q.account))).await
 }
 async fn access(
     host: Host,
     actor: Subject,
     name: String,
-    change: Option<(String, String)>,
+    change: Option<(String, String, String)>,
 ) -> std::result::Result<Json<Value>, Failure> {
     let owner = actor
         .0
@@ -149,17 +226,15 @@ async fn access(
     if !db::valid_name(&name) {
         return Err((StatusCode::BAD_REQUEST, "无效会话名"));
     }
-    let known = |node: &str, model: &str| routes.iter().any(|r| r.node == node && r.model == model);
-    if change
-        .as_ref()
-        .is_some_and(|(node, model)| !known(node, model))
-    {
-        return Err((StatusCode::CONFLICT, "节点或模型未配置，未更改设置"));
+    if change.as_ref().is_some_and(|(node, model, account)| {
+        !routes.iter().any(|r| r.matches(node, model, account))
+    }) {
+        return Err((StatusCode::CONFLICT, "节点、账号或模型未配置，未更改设置"));
     }
     host.db
         .call(move |c| {
             let tx = c.unchecked_transaction()?;
-            if let Some((node, model)) = change {
+            if let Some((node, model, account)) = change {
                 tx.query_row(
                     include_str!("owned_sql/create.sql"),
                     params![owner, name],
@@ -168,39 +243,44 @@ async fn access(
                 .optional()?;
                 tx.execute(
                     "INSERT INTO session_placement
-                 SELECT storage_key,?3,?4 FROM owned_sessions WHERE owner_id=?1 AND public_name=?2
-                 ON CONFLICT(storage_key) DO UPDATE SET node=excluded.node,model=excluded.model",
-                    params![owner, name, node, model],
+                 SELECT storage_key,?3,?4,?5 FROM owned_sessions WHERE owner_id=?1 AND public_name=?2
+                 ON CONFLICT(storage_key) DO UPDATE SET node=excluded.node,model=excluded.model,account=excluded.account",
+                    params![owner, name, node, model, account],
                 )?;
             }
-            let (node, model) = tx
+            let (node, model, account) = tx
                 .query_row(
-                    "SELECT p.node,p.model FROM session_placement p
+                    "SELECT p.node,p.model,p.account FROM session_placement p
              JOIN owned_sessions USING(storage_key) WHERE owner_id=?1 AND public_name=?2",
                     params![owner, name],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
                 )
                 .optional()?
-                .unwrap_or_else(|| (routes[0].node.clone(), routes[0].model.clone()));
+                .unwrap_or_else(|| (routes[0].node.clone(), routes[0].model.clone(), String::new()));
             let runs = tx
                 .prepare(
-                    "SELECT p.task,p.node,p.model,t.status FROM turn_placement p
+                    "SELECT p.task,p.node,p.model,t.status,p.account FROM turn_placement p
              JOIN owned_tasks t ON p.task=t.id WHERE t.owner_id=?1 AND t.public_name=?2
              ORDER BY p.task DESC LIMIT 128",
                 )?
                 .query_map(params![owner, name], |r| {
-                    Ok(json!({
+                    let mut run = json!({
                         "task": r.get::<_, i64>(0)?, "node": r.get::<_, String>(1)?,
                         "model": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)?
-                    }))
+                    });
+                    let alias: String = r.get(4)?;
+                    if !alias.is_empty() { run["account"] = json!(alias); }
+                    Ok(run)
                 })?
                 .collect::<Result<Vec<_>>>()?;
             tx.commit()?;
-            let available = routes.iter().any(|r| r.node == node && r.model == model);
-            Ok(Json(json!({
+            let available = routes.iter().any(|r| r.matches(&node, &model, &account));
+            let mut view = json!({
                 "session": name, "node": node, "model": model,
                 "available": available, "options": routes, "runs": runs
-            })))
+            });
+            if !account.is_empty() { view["account"] = json!(account); }
+            Ok(Json(view))
         })
         .await
         .map_err(storage_error)
@@ -214,6 +294,7 @@ pub(crate) struct Request {
     pub legacy: bool,
     pub sdk: bool,
     pub node: String,
+    pub account: String,
     pub session: String,
 }
 
@@ -238,8 +319,8 @@ pub(crate) fn next(c: &Connection, owner: &str) -> Result<Option<Request>> {
     let Some(job) = db::next_model(c, owner)? else {
         return Ok(None);
     };
-    let (session, node, model) = c.query_row(
-        "SELECT public_name,p.node,p.model
+    let (session, node, model, account) = c.query_row(
+        "SELECT public_name,p.node,p.model,p.account
         FROM owned_tasks t LEFT JOIN turn_placement p ON p.task=t.id
         WHERE owner_id=?1 AND t.id=?2",
         params![owner, job.id],
@@ -248,13 +329,14 @@ pub(crate) fn next(c: &Connection, owner: &str) -> Result<Option<Request>> {
                 r.get::<_, String>(0)?,
                 r.get::<_, Option<String>>(1)?,
                 r.get::<_, Option<String>>(2)?,
+                r.get::<_, Option<String>>(3)?,
             ))
         },
     )?;
     // Legacy, pre-M11 tasks have no route. A removed explicit route must never be substituted.
-    let route = match (node, model) {
-        (Some(n), Some(m)) => routes.iter().find(|r| r.node == n && r.model == m),
-        (None, None) => routes.first(),
+    let route = match (node, model, account) {
+        (Some(n), Some(m), Some(a)) => routes.iter().find(|r| r.matches(&n, &m, &a)),
+        (None, None, None) => routes.first(),
         _ => None,
     };
     let legacy = route.is_some_and(|r| std::ptr::eq(r, &routes[0]));
@@ -275,6 +357,7 @@ pub(crate) fn next(c: &Connection, owner: &str) -> Result<Option<Request>> {
         job,
         prompt,
         node: route.map_or_else(String::new, |r| r.node.clone()),
+        account: route.map_or_else(String::new, |r| r.account.clone()),
         session,
         sdk,
         port: route.filter(|_| permitted).map_or(0, |r| r.port),
@@ -325,6 +408,7 @@ mod tests {
                 kind: "model".into(),
                 text: "fixture".into(),
                 hold_ms: 0,
+                placement: None,
             };
             let id = p.submit(c, input.clone())?.unwrap().task;
             // Ordinary pending work must never turn into a metered request.
@@ -357,5 +441,46 @@ mod tests {
         assert_eq!(json!(route), json!({"node":"Mac", "model":"gpt"}));
         raw["sdk"] = json!(true);
         assert!(serde_json::from_value::<Route>(raw).is_err());
+    }
+
+    #[test]
+    fn accounts_are_public_labels_and_plan_requires_local_sdk() {
+        let mut r: Route = serde_json::from_value(json!(
+            {"node":"Mac","model":"same","port":50111,"account":"chatgpt"}))
+        .unwrap();
+        assert!(!r.permitted());
+        r.sdk = true;
+        assert!(r.permitted());
+        assert!(!r.matches("Mac", "same", "openai-api"));
+        r.node = "Docker".into();
+        assert!(!r.permitted());
+        r.account = "openai-api".into();
+        assert!(r.permitted());
+        r.account = "unknown".into();
+        assert!(!r.permitted());
+    }
+
+    #[test]
+    fn old_placements_upgrade_without_inventing_an_account() -> Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(
+            "CREATE TABLE session_placement(storage_key TEXT PRIMARY KEY,node TEXT,model TEXT);
+            CREATE TABLE turn_placement(task INTEGER PRIMARY KEY,node TEXT,model TEXT);
+            INSERT INTO session_placement VALUES('test','Mac','same');
+            INSERT INTO turn_placement VALUES(1,'Mac','same');",
+        )?;
+        init(&c)?;
+        init(&c)?;
+        assert!(confirmed(&c, 1, None)?);
+        let expected = Expected {
+            node: "Mac".into(),
+            model: "same".into(),
+            account: "chatgpt".into(),
+        };
+        assert!(!confirmed(&c, 1, Some(&expected))?);
+        let alias: String =
+            c.query_row("SELECT account FROM session_placement", [], |r| r.get(0))?;
+        assert!(alias.is_empty());
+        Ok(())
     }
 }

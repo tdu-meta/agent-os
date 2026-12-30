@@ -325,7 +325,10 @@ async fn send(
         })
         .await
         .map_err(storage_error)?
-        .ok_or((StatusCode::CONFLICT, "该 request_id 已用于不同内容。"))?;
+        .ok_or((
+            StatusCode::CONFLICT,
+            "该 request_id 已用于不同内容或执行设置已变更。",
+        ))?;
     host.notify();
     host.work.send_replace(());
     Ok((StatusCode::ACCEPTED, Json(receipt)))

@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
+unset SSLKEYLOGFILE
 case "${1:-}" in
   --prepare|--check)
     [[ $# == 1 ]] || { echo '准备或检查时不接受额外参数。' >&2; exit 2; }
@@ -11,7 +12,7 @@ case "${1:-}" in
   --allow-metered) ;;
   *) echo '安装并检查：bash run-m12-live.sh --prepare'
      echo '仅检查：bash run-m12-live.sh --check'
-     echo '确认最多 3 次付费请求：bash run-m12-live.sh --allow-metered [--tailscale] [--gpt-model MODEL_ID]'
+     echo '确认最多 3 次付费请求：bash run-m12-live.sh --allow-metered [--tailscale] [--gpt-model MODEL_ID] [--mac-account openai-api|chatgpt]'
      exit 2 ;;
 esac
 venv="$PWD/harness/.venv"

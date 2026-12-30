@@ -57,6 +57,9 @@ impl Host {
         Self::launch(std::mem::take(&mut self.dir), false, 200)
     }
     fn launch(dir: PathBuf, third: bool, ms: u64) -> Self {
+        Self::launch_with(dir, third, ms, &[])
+    }
+    fn launch_with(dir: PathBuf, third: bool, ms: u64, extra: &[(&str, String)]) -> Self {
         let mut accounts = json!([
             {"user_id":"alice","role":"admin","token":ALICE},
             {"user_id":"bob","role":"user","token":BOB}
@@ -73,6 +76,7 @@ impl Host {
             .env("DEMO_MS", ms.to_string())
             .env("AGENT_OS_DB", dir.join("test.db"))
             .env("AGENT_OS_ACCOUNTS", accounts.to_string())
+            .envs(extra.iter().map(|(k, v)| (*k, v)))
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
@@ -576,4 +580,86 @@ fn reminders_survive_restart_and_return_to_each_owner_once() {
             );
         }
     }
+}
+
+// A synthetic loopback listener keeps the first turn pending through a
+// configuration change. It can never reach a provider.
+#[test]
+fn account_consent_is_bound_to_the_owner_and_exact_turn() {
+    let bridge = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = bridge.local_addr().unwrap().port();
+    let plan = json!({"node":"Mac","model":"same","account":"chatgpt"});
+    let api = json!({"node":"Mac","model":"same","account":"openai-api"});
+    let restart = |mut old: Host, bindings: &[&Value]| {
+        old.proc.kill().unwrap();
+        old.proc.wait().unwrap();
+        let options = bindings
+            .iter()
+            .map(|b| {
+                let mut r = (*b).clone();
+                r["port"] = json!(port);
+                r
+            })
+            .collect::<Vec<_>>();
+        Host::launch_with(
+            std::mem::take(&mut old.dir),
+            false,
+            200,
+            &[
+                ("AGENT_OS_MODEL_OWNER", "bob".into()),
+                ("AGENT_OS_MODEL_NAME", "sample".into()),
+                ("AGENT_OS_MODEL_PORT", "1".into()),
+                ("AGENT_OS_SDK_PORT", port.to_string()),
+                ("AGENT_OS_SDK_TOKEN", "f".repeat(64)),
+                ("AGENT_OS_MODEL_ROUTES", json!(options).to_string()),
+            ],
+        )
+    };
+    let h = restart(Host::new(), &[&plan, &api]);
+    let select = |binding: &Value, code| {
+        let mut p = binding.clone();
+        p["session"] = json!("main");
+        h.request(BOB, "/api/placement", Some(p), code)
+    };
+    h.request(ALICE, "/api/placement?session=main", None, 403);
+    select(&json!({"node":"Mac","model":"same"}), 409);
+    let selected = select(&plan, 200);
+    assert_eq!(selected["account"], "chatgpt");
+    assert_eq!(selected["options"][1], plan);
+    assert_eq!(selected["options"][2], api);
+    let mut child = json!({"parent":"main","session":"Reviewer","request_id":"id","text":"hello"});
+    h.request(BOB, "/api/children", Some(child.clone()), 409);
+    child["placement"] = plan.clone();
+    select(&api, 200);
+    h.request(BOB, "/api/children", Some(child.clone()), 409);
+    select(&plan, 200);
+    let first = h.request(BOB, "/api/children", Some(child.clone()), 202);
+    select(&api, 200);
+    let duplicate = h.request(BOB, "/api/children", Some(child.clone()), 202);
+    assert_eq!(duplicate["task"], first["task"]);
+    assert_eq!(duplicate["duplicate"], true);
+    child["placement"] = api.clone();
+    h.request(BOB, "/api/children", Some(child), 409);
+    let mut msg = json!({"session":"main","kind":"model","text":"hello","request_id":"next"});
+    h.request(BOB, "/api/messages", Some(msg.clone()), 409);
+    msg["placement"] = plan.clone();
+    h.request(BOB, "/api/messages", Some(msg.clone()), 409);
+    msg["placement"] = api.clone();
+    h.request(BOB, "/api/messages", Some(msg.clone()), 202);
+    select(&plan, 200);
+    assert_eq!(
+        h.request(BOB, "/api/messages", Some(msg.clone()), 202)["duplicate"],
+        true
+    );
+    msg["placement"] = plan.clone();
+    h.request(BOB, "/api/messages", Some(msg), 409);
+    let h = restart(h, &[&api]);
+    let reviewer = h.request(BOB, "/api/placement?session=Reviewer", None, 200);
+    assert_eq!(reviewer["account"], "chatgpt");
+    assert_eq!(reviewer["available"], false);
+    assert_eq!(reviewer["runs"][0]["account"], "chatgpt");
+    let main = h.request(BOB, "/api/placement?session=main", None, 200);
+    assert_eq!(main["account"], "chatgpt");
+    assert_eq!(main["available"], false);
+    assert_eq!(main["runs"][0]["account"], "openai-api");
 }

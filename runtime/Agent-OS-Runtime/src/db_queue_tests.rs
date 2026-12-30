@@ -19,6 +19,7 @@ fn dispatch(c: &Connection, uid: &str) -> i64 {
                 kind: "dispatch".into(),
                 text: uid.into(),
                 hold_ms: 0,
+                placement: None,
             },
         )
         .unwrap()
@@ -66,6 +67,7 @@ fn speaker_and_finish_skip_other_users_due_replies() {
                 kind: "ask".into(),
                 text: "MVP".into(),
                 hold_ms: 15000,
+                placement: None,
             },
         )
         .unwrap()
@@ -153,6 +155,7 @@ fn only_explicit_model_requests_can_be_resumed_by_their_owner() {
                 kind: kind.into(),
                 text: "synthetic question".into(),
                 hold_ms: 0,
+                placement: None,
             },
         )
         .unwrap()
@@ -193,6 +196,7 @@ fn checkpoint_and_reply_are_atomic_and_idempotent() -> Result<()> {
                 kind: "model".into(),
                 text: "question".into(),
                 hold_ms: 0,
+                placement: None,
             },
         )
     };

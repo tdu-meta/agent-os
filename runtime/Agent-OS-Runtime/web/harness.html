@@ -40,12 +40,16 @@ article p,pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0 0}
 #draft{background:white;padding:10px 12px;border-radius:17px;border:1px solid #c8d9d5;box-shadow:0 5px 24px #183d3110}
 textarea{resize:vertical;min-height:62px;width:100%;border:0;padding:6px 4px;display:block;margin-bottom:7px}
 #placement select{max-width:220px;flex:1}#childName{flex:1;width:130px}#fileName{overflow-wrap:anywhere}
+#planUsage a{color:var(--ink);margin-left:8px;text-underline-offset:3px}
 dialog{border:1px solid var(--line);border-radius:17px;width:min(90vw,680px);max-height:80dvh;color:inherit}dialog::backdrop{background:#13232066}
 pre{font:15px/1.6 ui-monospace,monospace;padding:14px}
 @media(max-width:720px){
  #workspace{display:flex}aside,#title{display:none}main{width:100%}
  header{padding:9px 12px}#switch,#leaveMobile,#mobileNew{display:block}#switch{max-width:54vw;flex:1}
  #compose{margin-top:8px}#placement select{max-width:39vw}
+ #placement:has(#billing:not([hidden])){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:6px}
+ #placement:has(#billing:not([hidden])) small{display:none}
+ #placement:has(#billing:not([hidden])) select{max-width:100%;width:100%}
  #feed{padding:16px}#empty{margin-top:7dvh}
  #draft{padding:8px}#jobs{padding:5px 12px}
  button,select{padding:7px 10px;font-size:14px}input,textarea{font-size:16px}
@@ -76,15 +80,17 @@ pre{font:15px/1.6 ui-monospace,monospace;padding:14px}
   <section id="feed" aria-label="会话消息" aria-live="polite"></section>
   <div id="jobs" aria-live="polite"></div>
   <form id="compose" autocomplete="off">
-   <div class="row" id="placement">
+   <div class="row" id="placement" role="group" aria-label="下一轮运行配置">
     <small>下一轮</small>
     <select id="node" aria-label="节点"></select>
+    <select id="billing" aria-label="模型账号与计费方式" hidden></select>
     <select id="model" aria-label="模型"></select>
     <button id="mobileNew" type="button">＋ 会话</button>
    </div>
+   <small id="planUsage" hidden>正在使用 ChatGPT 订阅<a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理用量</a></small>
    <div class="row" id="delegate" hidden>
     <label for="childName">新子会话</label><input id="childName" maxlength="128" value="Reviewer">
-    <small>只传本次输入，沿用所选节点和模型。</small>
+    <small>只传本次输入，沿用所选运行配置。</small>
    </div>
    <div id="draft">
     <textarea id="text" aria-label="消息" placeholder="输入问题，或把任务派给子会话…" rows="2"></textarea>
@@ -135,7 +141,7 @@ function reset(){
  names=new Set()
  drafts.clear()
  links.clear()
- for(const id of ['feed','jobs','sessions','switch','model','node']) $(id).replaceChildren()
+ for(const id of ['feed','jobs','sessions','switch','model','node','billing']) $(id).replaceChildren()
  for(const id of ['key','text','childName','attachment']) $(id).value=''
  for(const id of ['title','state','account','notice','fileName','loginError','content']) $(id).textContent=''
  $('viewer').close()
@@ -190,16 +196,35 @@ function list(){
  }
  select.value=view.name
 }
-function options(id,values,current){
+const accounts=new Map([['chatgpt','ChatGPT 订阅'],['openai-api','OpenAI API · 按量'],['meta-api','Meta API · 按量'],['','默认配置']])
+const accountName=alias=>accounts.get(alias)??alias
+function options(id,values,current,label=v=>v){
  const input=$(id)
  input.replaceChildren()
- for(const v of new Set(values)) input.add(new Option(v,v))
+ for(const v of new Set(values)) input.add(new Option(label(v),v))
  input.value=values.includes(current)?current:(values[0]||'')
 }
-function models(v,selected){
- options('model',v.options.filter(o=>o.node===$('node').value).map(o=>o.model),selected)
+function selection(){
+ return {node:$('node').value,account:$('billing').value,model:$('model').value}
 }
-$('node').onchange=()=>models(view,$('model').value)
+function valid(v,{node,account,model}){
+ return v.options.some(o=>o.node===node&&o.account===account&&o.model===model)
+}
+function models(v,selected){
+ const {node,account}=selection()
+ options('model',v.options.filter(o=>o.node===node&&o.account===account).map(o=>o.model),selected)
+ controls(v)
+}
+function billing(v,account,model){
+ const aliases=v.options.filter(o=>o.node===$('node').value).map(o=>o.account)
+ // Never select a paid account just because it is first on another node.
+ if(aliases.length&&!aliases.includes(account)&&!aliases.includes('')){
+  options('billing',['',...aliases],'',a=>a?accountName(a):'请选择账号')
+ }else options('billing',aliases,aliases.includes(account)?account:'',accountName)
+ models(v,model)
+}
+$('node').onchange=()=>billing(view,$('billing').value,$('model').value)
+$('billing').onchange=()=>models(view,$('model').value)
 function setMode(on){
  $('delegate').hidden=!on
  $('mode').textContent=on?'改为对话':'派发任务'
@@ -223,13 +248,16 @@ $('attachment').onchange=async()=>{
 $('file').onclick=()=>{$('content').textContent=view.file;$('viewer').showModal()}
 $('closeFile').onclick=()=>$('viewer').close()
 function controls(v){
- for(const id of ['send','mode','node','model','childName','text','attach','switch','new','mobileNew']) $(id).disabled=v.busy
- $('send').disabled=v.busy||!v.options.length
+ for(const id of ['mode','node','billing','model','childName','text','attach','switch','new','mobileNew']) $(id).disabled=v.busy
+ const route=selection(),ready=valid(v,route)
+ $('planUsage').hidden=!ready||route.account!=='chatgpt'
+ $('send').disabled=v.busy||!ready
 }
 function openSession(name){
  if(view?.busy){$('switch').value=view.name;return}
  if(view){
   Object.assign(view.draft,{text:$('text').value,child:$('childName').value,delegate:!$('delegate').hidden})
+  if(view.options.length)view.draft.route=selection()
   view.stop.abort()
  }
  const draft=drafts.get(name)||{text:'',child:'Reviewer',delegate:false}
@@ -245,7 +273,8 @@ function openSession(name){
  $('text').value=draft.text
  $('childName').value=draft.child
  setMode(draft.delegate)
- options('node',[]);options('model',[])
+ options('node',[]);options('billing',[]);options('model',[])
+ $('billing').hidden=true
  const empty=add($('feed'),'div','')
  empty.id='empty'
  add(empty,'h1','从这里开始')
@@ -291,15 +320,17 @@ async function refresh(v,init){
   if(r.status==='waiting_model')pending(v,v.name,r.task)
  }
  if(init){
-  if(!p){$('notice').textContent=hints[403];return}
-  v.options=p.options
-  options('node',v.options.map(o=>o.node),p.node)
-  if(!p.available){
+  if(!p){v.options=[];controls(v);$('notice').textContent=hints[403];return}
+  const saved=v.options.length?selection():v.draft.route
+  v.options=p.options.map(o=>({...o,account:o.account||''}))
+  $('billing').hidden=!v.options.some(o=>o.account)
+  const route=saved||{node:p.node,account:p.account||'',model:p.model}
+  options('node',v.options.map(o=>o.node),route.node)
+  if(!valid(v,route)||(!saved&&!p.available)){
    $('node').value=''
-   $('notice').textContent='原配置不可用，请重新选择节点和模型'
+   $('notice').textContent='原配置不可用，请重新选择运行配置'
   }
-  models(v,p.model)
-  controls(v)
+  billing(v,route.account,route.model)
  }
 }
 async function saveFile(v,text,button){
@@ -341,7 +372,8 @@ function receive(v,e){
  const mine=e.role==='User', r=v.runs.get(e.task)
  const row=add($('feed'),'article','',mine?'mine':'')
  const label={child_failed:'子会话失败',child_result:'子会话回复',child_cancelled:'子会话已取消',delegated:'已派发',cancelled:'已取消'}
- add(row,'small',[label[e.stage]||(mine?'你':e.role),'#'+e.task,r&&r.node+' / '+r.model].filter(Boolean).join(' · '))
+ const route=r&&[r.node,r.account&&accountName(r.account),r.model].filter(Boolean).join(' / ')
+ add(row,'small',[label[e.stage]||(mine?'你':e.role),'#'+e.task,route].filter(Boolean).join(' · '))
  add(row,'p',e.text)
  if(e.stage==='answer'){
   if(v.options.length)add(row,'button','用此回复派发').onclick=()=>draftReply(v,e.text)
@@ -376,25 +408,28 @@ $('compose').onsubmit=async e=>{
  const v=view
  if(!v||v.busy||!v.options.length)return
  const delegate=!$('delegate').hidden,child=$('childName').value.trim()
- const node=$('node').value,model=$('model').value,text=delegate?$('text').value:$('text').value.trim()
+ const route=selection(),text=delegate?$('text').value:$('text').value.trim()
  const alert=msg=>$('notice').textContent=msg
  if(!text.trim()||encoder.encode(text).length>16384)return alert('消息不能为空，最多 16 KB')
- if(!node||!model)return alert('请先选择节点和模型')
+ if(!valid(v,route))return alert('请先选择有效的运行配置')
  if(delegate&&(!child||child===v.name||encoder.encode(child).length>128))return alert('请输入不同的子会话名称，最多 128 字节')
  const payload=delegate?{parent:v.name,session:child,text}:{session:v.name,kind:'model',text}
- const fingerprint=JSON.stringify([payload,node,model])
+ const placement=route.account?route:{node:route.node,model:route.model}
+ // The Host compares this choice inside the submit transaction, even after a second client writes.
+ if(route.account)payload.placement=placement
+ const fingerprint=JSON.stringify([payload,placement])
  if(v.draft.last!==fingerprint){
   v.draft.last=fingerprint
   v.draft.id=crypto.randomUUID()
  }
  const request_id=v.draft.id
- Object.assign(v.draft,{text,child,delegate})
+ Object.assign(v.draft,{text,child,delegate,route})
  v.busy=true
  controls(v)
  alert('')
  try{
   const signal=AbortSignal.any([v.stop.signal,AbortSignal.timeout(15000)])
-  await api('placement',{session:v.name,node,model},signal)
+  await api('placement',{session:v.name,...placement},signal)
   if(view!==v)return
   await api(delegate?'children':'messages',{...payload,request_id},signal)
   Object.assign(v.draft,{last:null,text:'',delegate:false})

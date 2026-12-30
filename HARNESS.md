@@ -56,11 +56,14 @@ Main Chat 创建 Reviewer，只传给它任务所需的笔记和规则。两个�
 
 ## M12 · 交互界面与端到端验收
 
+[Account](ACCOUNT.md) 纳入 MVP。每轮确认 Node、Account、Model。账号是本人的授权来源，首版支持本机 ChatGPT 订阅、OpenAI API 和 Meta API。会话所有者和模型账号分开校验，子会话只继承允许的路由。
+
 每次使用新编号的合成会议记录。将受阻项也算作未完成。依次验证 Docker + GPT、Mac + GPT、Mac + Muse Spark 三轮。
 
 - 手机 Main Chat 可派发、查看进度、打开子会话和取消，关掉界面后任务仍可完成。
 - Mac 可打开同一 Reviewer 和 review.md，主会话只收到一次汇总，能追问缺少负责人的事项。
 - 使用实际账号授权的模型和真实节点完成三轮接续，沿用原规则列出未完成编号，记录跨端实测证据。
+- 本人在 Mac 授权 ChatGPT 订阅并收到完整回复，核对按轮记录的账号、节点和模型，不向其他用户或云节点共享订阅，不自动转为 API 付费。
 
 [工作台验证卡](https://agent-os-lab.tfang-du.chatgpt.site/#s11) · [实现与复验](M12.md)
 

@@ -70,13 +70,15 @@ def server(handler, port=0):
 
 
 @contextmanager
-def host(folder, accounts, port, model, limit=10, routes=None, *, listen_port=0):
+def host(folder, accounts, port, model, limit=10, routes=None, *, listen_port=0, phone_dns=None):
     env = dict(PORT=str(listen_port), AGENT_OS_DB=str(folder / 'probe.db'),
                AGENT_OS_ACCOUNTS=json.dumps(accounts), AGENT_OS_MODEL_OWNER='first',
                AGENT_OS_MODEL_PORT=str(port), AGENT_OS_MODEL_NAME=model,
                AGENT_OS_MODEL_TIMEOUT_SECS=str(limit))
     if routes is not None:
         env['AGENT_OS_MODEL_ROUTES'] = json.dumps(routes)
+    if phone_dns is not None:
+        env['AGENT_OS_M12_TAILSCALE_DNS'] = phone_dns
     binary = ROOT / 'target/debug/agent-os-runtime'
     with subprocess.Popen([binary], cwd=folder, env=env, stdout=subprocess.PIPE) as proc:
         try:

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
 <title>Agent OS · 工作区</title>
 <style>
@@ -150,9 +150,11 @@ $('login').onsubmit=async e=>{
  if(!key) return
  token=key
  $('key').value=''
+ $('loginError').textContent=''
  $('connect').disabled=true
+ $('connect').textContent='正在连接…'
  try{
-  const me=await api('me')
+  const me=await api('me',null,AbortSignal.timeout(12000))
   if(token!==key)return
   $('account').textContent=me.user_id+' · '+me.role
   $('login').hidden=true
@@ -160,8 +162,15 @@ $('login').onsubmit=async e=>{
   names.add('main')
   openSession('main')
  }catch(err){
-  if(token===key){reset();$('loginError').textContent=err.status?err.message:'无法连接 Host'}
- }finally{$('connect').disabled=false}
+  if(token===key){
+   reset()
+   $('loginError').textContent=err.status?err.message:err.name==='TimeoutError'?
+    '连接超时。请检查 Host 和 Tailscale 连接，再重新登录。':'无法连接 Host'
+  }
+ }finally{
+  $('connect').disabled=false
+  $('connect').textContent='连接 Host'
+ }
 }
 function list(){
  const select=$('switch')

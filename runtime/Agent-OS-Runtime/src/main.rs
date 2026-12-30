@@ -47,6 +47,7 @@ struct Host {
     changed: watch::Sender<u64>,
     work: watch::Sender<()>,
     port: u16,
+    phone_authority: Option<Arc<str>>,
     accounts: Option<Arc<auth::Accounts>>,
     compute: Option<Arc<compute::Hub>>,
     model_owner: Option<String>,
@@ -470,31 +471,83 @@ async fn stream(host: Host, actor: Subject, mut q: Cursor, mut ws: WebSocket) {
         }
     }
 }
+// Only the disposable multi-account launcher opts in. Serve preserves Host.
+// Accept a single device name, never a suffix wildcard or a forwarded identity.
+fn phone_authority(port: u16, multi_user: bool) -> Result<Option<Arc<str>>, &'static str> {
+    use std::env::{var, VarError};
+    let dns = match var("AGENT_OS_M12_TAILSCALE_DNS") {
+        Err(VarError::NotPresent) => return Ok(None),
+        Ok(name) => name,
+        _ => return Err("Invalid Tailscale DNS name"),
+    };
+    let valid_label = |s: &str| {
+        (1..=63).contains(&s.len())
+            && !s.starts_with('-')
+            && !s.ends_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let valid = dns
+        .strip_suffix(".ts.net")
+        .and_then(|name| name.split_once('.'))
+        .is_some_and(|(device, tailnet)| valid_label(device) && valid_label(tailnet));
+    if !multi_user || !valid {
+        return Err("M12 requires accounts and the exact Tailscale device name");
+    }
+    Ok(Some(format!("{dns}:{port}").into()))
+}
+
 async fn local_only(State(host): State<Host>, mut req: Request, next: Next) -> Response {
     let headers = req.headers();
     let authority = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    let valid = authority == format!("127.0.0.1:{}", host.port)
+    let phone = host.phone_authority.as_deref() == Some(authority);
+    let local = authority == format!("127.0.0.1:{}", host.port)
         || authority == format!("localhost:{}", host.port);
-    if !valid
+    let scheme = if phone { "https" } else { "http" };
+    if !(local || phone)
+        || headers.get_all(header::HOST).iter().count() != 1
+        || headers.get_all(header::ORIGIN).iter().count() > 1
+        || (phone
+            && req.method() == axum::http::Method::POST
+            && !headers.contains_key(header::ORIGIN))
         || headers
             .get(header::ORIGIN)
-            .is_some_and(|origin| origin.to_str().ok() != Some(&format!("http://{authority}")))
+            .is_some_and(|origin| origin.to_str().ok() != Some(&format!("{scheme}://{authority}")))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    // Only the empty UI shell is public on loopback. Every read or mutation
-    // still passes through account authentication. No tokens in URLs.
-    if req.uri().path() == "/harness"
+    // While sharing this rehearsal, restrict both paths to the UI's surface.
+    // A client-supplied Host must never select a worker or administration endpoint.
+    let path = req.uri().path();
+    if host.phone_authority.is_some()
+        && !matches!(
+            path,
+            "/" | "/harness"
+                | "/api/me"
+                | "/api/sessions"
+                | "/api/children"
+                | "/api/placement"
+                | "/api/checkpoint"
+                | "/api/resources"
+                | "/api/messages"
+                | "/api/events"
+                | "/api/cancel"
+        )
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // Only the empty UI shell is public. All data requires account authentication.
+    if (path == "/harness" || (phone && path == "/"))
         && req.method() == axum::http::Method::GET
         && host.accounts.is_some()
     {
         return ([
             (header::CACHE_CONTROL, "no-store"),
             (header::X_FRAME_OPTIONS, "DENY"),
-            (header::REFERRER_POLICY,"no-referrer"),
+            (header::REFERRER_POLICY,"same-origin"),
             (header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         ], Html(include_str!("../web/harness.html"))).into_response();
     }
@@ -559,6 +612,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         None => (Db::open(&path)?, vec![Subject(None)]),
     };
     let host = Host {
+        phone_authority: phone_authority(port, accounts.is_some())?,
         model_owner: local.as_ref().map(|m| m.owner.clone()),
         db,
         changed: watch::channel(0).0,

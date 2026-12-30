@@ -1,14 +1,17 @@
-"""Local-only, interactive M12 rehearsal. No API keys, SDK or user database."""
+"""Interactive M12 rehearsal. No API keys, SDK or user database."""
 from contextlib import contextmanager
 import json
 from pathlib import Path
 import secrets
+import select
+import signal
 import sys
 import tempfile
 import time
 
 from m7_live import Handler, IP, check, host, server
 from m12_fixture import answer, sample
+from m12_tailscale import PhoneError, phone_config, serve_phone
 
 PORT = 18789
 START = '生成本次演练的模拟会议记录'
@@ -45,18 +48,21 @@ class Demo(Handler):
         except (KeyError, IndexError, TypeError, ValueError, RecursionError):
             return self.reply(400, '')
         result = dict(choices=[dict(message=dict(role='assistant', content=text))])
-        self.reply(200, json.dumps(result), 'application/json')
+        try:
+            self.reply(200, json.dumps(result), 'application/json')
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # A cancelled rehearsal may close a slow responder mid-reply.
 
 
 @contextmanager
-def rehearsal(*, port=0, delay=7):
+def rehearsal(*, port=0, delay=7, phone_dns=None):
     accounts = [dict(user_id=uid, role=role, token=secrets.token_hex(32))
                 for uid, role in [('first', 'user'), ('second', 'admin')]]
     with tempfile.TemporaryDirectory() as folder, server(Demo) as srv:
         srv.note, srv.delay = sample(), delay
         routes = [dict(node='local-demo', model=m, port=srv.server_port) for m in MODELS]
         with host(Path(folder), accounts, srv.server_port, 'sample', limit=25,
-                  routes=routes, listen_port=port) as api:
+                  routes=routes, listen_port=port, phone_dns=phone_dns) as api:
             task = api(0, 'messages', dict(session='main', kind='model',
                        request_id='exercise', text=START), 202)['task']
             deadline = time.monotonic() + 8
@@ -103,15 +109,25 @@ def progress(api, note):
 def main():
     if not (sys.stdout.isatty() and sys.stdin.isatty()):
         raise SystemExit('请在交互终端运行，勿将临时令牌写入日志。')
-    with rehearsal(port=PORT) as (api, token, note):
-        print(f'临时演练 · 模拟模型 · http://{IP}:{PORT}/harness')
+    phone = phone_config(PORT) if sys.argv[1:] == ['--tailscale'] else None
+    if phone:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.default_int_handler)
+    with rehearsal(port=PORT, phone_dns=phone[1] if phone else None) as (api, token, note), \
+            serve_phone(phone, PORT) as serve:
+        print(f'Mac · 临时演练 · 模拟模型 · http://{IP}:{PORT}/harness')
         print('仅供本次登录的临时令牌，请勿转发或截图：')
         print(token)
         print('手机 Main Chat → 用此回复派发 → 确认派发 → 关闭页面。')
         print('Mac 打开 Reviewer → 保存首轮回复为 review.md。')
         print('demo-A 问「谁缺负责人」→ demo-B 问「未完成编号」→ 发送「测试取消」并取消。')
         while True:
-            input('回车核对进度，Ctrl+C 结束并清除临时库。')
+            print('回车核对进度，Ctrl+C 结束并清除临时库。', flush=True)
+            while serve is not None and not select.select([sys.stdin], [], [], 1)[0]:
+                if serve.poll() is not None:
+                    print('手机入口已关闭。Mac 会话仍保留，可继续查看和核对进度。', flush=True)
+                    serve = None
+            input()
             print(progress(api, note))
 
 
@@ -120,5 +136,7 @@ if __name__ == '__main__':
         main()
     except (KeyboardInterrupt, EOFError):
         print('\n已结束演练。')
+    except PhoneError as error:
+        raise SystemExit(str(error)) from None
     except (RuntimeError, OSError) as error:
         raise SystemExit(f'演练无法继续。请确认 {PORT} 端口空闲且 Host 正常运行。{error}') from None

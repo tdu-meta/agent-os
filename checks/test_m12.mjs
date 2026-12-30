@@ -17,7 +17,7 @@ const until=async fn=>{
  const end=Date.now()+4000
  while(!fn()){assert.ok(Date.now()<end,'UI did not reach expected state');await delay(20)}
 }
-async function client(key,fetch,confirm=()=>true){
+function page(fetch,confirm=()=>true){
  class E{
   children=[];value='';textContent=''
   replaceChildren(){this.children=[]}
@@ -33,11 +33,37 @@ async function client(key,fetch,confirm=()=>true){
    Option:class{constructor(text,value){Object.assign(this,{text,value})}},
    TextEncoder,TextDecoder,fetch,setTimeout}
  runInNewContext(script,context)
+ return els
+}
+async function client(key,fetch,confirm){
+ const els=page(fetch,confirm)
  els.key.value=key
  await els.login.onsubmit(submit)
  await until(()=>els.state.textContent==='已连接')
  return els
 }
+test('Login recovers from a stalled Host without confusing it with an invalid token',async()=>{
+ let request
+ const c=page((path,init)=>new Promise((resolve,reject)=>{
+  assert.equal(path,'/api/me')
+  assert.ok(init.signal)
+  request={resolve,reject}
+ }))
+ c.key.value='fake-key'
+ const login=c.login.onsubmit(submit)
+ assert.equal(c.connect.disabled,true)
+ assert.equal(c.key.value,'')
+ request.reject(new DOMException('timeout','TimeoutError'))
+ await login
+ assert.equal(c.connect.disabled,false)
+ assert.match(c.loginError.textContent,/超时/)
+ c.key.value='second-attempt'
+ const retry=c.login.onsubmit(submit)
+ request.resolve({ok:false,status:401})
+ await retry
+ assert.equal(c.connect.disabled,false)
+ assert.match(c.loginError.textContent,/令牌无效/)
+})
 const feed=e=>e.feed.children.map(row=>row.children.find(x=>x.tag==='p')?.textContent)
 test('Host token stays out of storage and URLs. Retry keeps the request ID.',async()=>{
  assert.doesNotMatch(html,/localStorage|sessionStorage|innerHTML|document\.cookie/)

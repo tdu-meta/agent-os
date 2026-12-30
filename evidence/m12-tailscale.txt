@@ -1,0 +1,20 @@
+M12 phone access via Tailscale Serve
+Parent a4bb0d688f0ea2711772093f4f12db08030cac58
+
+Linux x86_64, Rust 1.90, Python 3.12, Node 24. Disposable accounts and
+SQLite, synthetic responders, no provider calls.
+cargo fmt --check and cargo test --locked passed (51 Rust tests).
+bash verify.sh and bash verify-harness.sh passed. The M12 subset passed
+6 Python and 4 Node tests. Coverage includes exact HTTPS authority and
+Origin, Bearer authentication, blocked administration and worker routes,
+occupied Serve port, startup failure, cleanup and retry after login timeout.
+
+An extra offline check started bash run-m12.sh --tailscale in a PTY with
+a stand-in CLI and a loopback TLS proxy. The actual client script in two
+simulated DOMs delegated over HTTPS, disconnected, resumed on local HTTP,
+observed one handoff, saved review.md, queried both models and cancelled.
+The terminal reported M12 DEMO. Interrupt stopped the Host and proxy.
+A separate simulated Serve exit preserved authenticated Mac access.
+
+Still unverified on physical devices: Tailscale client and certificate
+setup, tailnet routing and Safari. This change does not mark M12 accepted.

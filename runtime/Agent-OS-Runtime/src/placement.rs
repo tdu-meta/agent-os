@@ -17,6 +17,8 @@ struct Route {
     model: String,
     #[serde(skip_serializing)]
     port: u16,
+    #[serde(skip)]
+    sdk: bool,
 }
 static ROUTES: OnceLock<Vec<Route>> = OnceLock::new();
 
@@ -30,12 +32,18 @@ pub(crate) fn configure(local: Option<&Local>) -> std::result::Result<(), &'stat
     let Some(local) = local else {
         return if extra.is_empty() { Ok(()) } else { Err(BAD) };
     };
+    let sdk_port = local.sdk.as_ref().map(|sdk| sdk.port());
+    if sdk_port == Some(local.port) || sdk_port.is_some_and(|p| !extra.iter().any(|r| r.port == p))
+    {
+        return Err(BAD);
+    }
     let mut all = vec![Route {
         node: "host".into(),
         model: local.name.clone(),
         port: local.port,
+        sdk: false,
     }];
-    for r in extra {
+    for mut r in extra {
         if !db::valid_name(&r.node)
             || !db::valid_name(&r.model)
             || r.port == 0
@@ -44,6 +52,7 @@ pub(crate) fn configure(local: Option<&Local>) -> std::result::Result<(), &'stat
         {
             return Err(BAD);
         }
+        r.sdk = Some(r.port) == sdk_port;
         all.push(r);
     }
     ROUTES.set(all).map_err(|_| BAD)
@@ -54,7 +63,10 @@ pub(crate) fn init(c: &Connection) -> Result<()> {
       storage_key TEXT PRIMARY KEY REFERENCES owned_sessions(storage_key), node TEXT NOT NULL,
       model TEXT NOT NULL) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS turn_placement(
-      task INTEGER PRIMARY KEY REFERENCES tasks(id), node TEXT NOT NULL, model TEXT NOT NULL) STRICT;")
+      task INTEGER PRIMARY KEY REFERENCES tasks(id), node TEXT NOT NULL, model TEXT NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS sdk_turn(
+      task INTEGER PRIMARY KEY REFERENCES tasks(id),
+      dispatched INTEGER NOT NULL DEFAULT 0 CHECK(dispatched IN (0,1))) STRICT;")
 }
 
 pub(crate) fn inherit(c: &Connection, parent: &str, child: &str) -> Result<()> {
@@ -76,13 +88,21 @@ pub(crate) fn snapshot(c: &Connection, task: i64) -> Result<()> {
         return Ok(());
     };
     let default = &routes[0];
-    c.execute(
-        "INSERT INTO turn_placement
+    let selected: Option<(String, String)> = c
+        .query_row(
+            "INSERT INTO turn_placement
       SELECT id,COALESCE(p.node,?2),COALESCE(p.model,?3)
       FROM tasks t LEFT JOIN session_placement p ON p.storage_key=t.session
-      WHERE t.id=?1 AND t.kind='model'",
-        params![task, default.node, default.model],
-    )?;
+      WHERE t.id=?1 AND t.kind='model' RETURNING node, model",
+            params![task, default.node, default.model],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    // Freeze the authorization boundary too. Reconfiguring an adapter on
+    // restart must never upgrade queued synthetic turns to paid SDK calls.
+    if selected.is_some_and(|(n, m)| routes.iter().any(|r| r.sdk && r.node == n && r.model == m)) {
+        c.execute("INSERT INTO sdk_turn(task) VALUES(?1)", [task])?;
+    }
     Ok(())
 }
 
@@ -192,6 +212,25 @@ pub(crate) struct Request {
     pub model: String,
     pub prompt: String,
     pub legacy: bool,
+    pub sdk: bool,
+    pub node: String,
+    pub session: String,
+}
+
+// Commit before touching the socket, outside any caller transaction. If the
+// Host crashes or the outcome is unknown, fail the turn instead of replaying it.
+fn reserve(c: &Connection, id: i64, sdk: bool) -> Result<bool> {
+    if sdk {
+        return Ok(c.execute(
+            "UPDATE sdk_turn SET dispatched=1 WHERE task=?1 AND dispatched=0",
+            [id],
+        )? == 1);
+    }
+    c.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sdk_turn WHERE task=?1)",
+        [id],
+        |r| r.get(0),
+    )
 }
 
 pub(crate) fn next(c: &Connection, owner: &str) -> Result<Option<Request>> {
@@ -230,12 +269,17 @@ pub(crate) fn next(c: &Connection, owner: &str) -> Result<Option<Request>> {
             .or(latest.review_md);
         json!({"prompt":job.input,"session_note":note,"review_md":file}).to_string()
     };
+    let sdk = route.is_some_and(|r| r.sdk);
+    let permitted = reserve(c, job.id, sdk)?;
     Ok(Some(Request {
         job,
         prompt,
-        port: route.map_or(0, |r| r.port),
+        node: route.map_or_else(String::new, |r| r.node.clone()),
+        session,
+        sdk,
+        port: route.filter(|_| permitted).map_or(0, |r| r.port),
         model: route.map_or_else(String::new, |r| r.model.clone()),
-        legacy,
+        legacy: legacy && permitted,
     }))
 }
 
@@ -247,10 +291,71 @@ pub(crate) fn fail(c: &Connection, owner: &str, id: i64) -> Result<()> {
         params![id, owner],
     )? == 1
     {
-        tx.execute("INSERT INTO replies(session,task,stage,body,ready)
-          SELECT session,id,'failed','所选节点或模型不可用，未切换到其他节点。',?2 FROM tasks WHERE id=?1",
-          params![id,db::now()])?;
+        tx.execute(
+            "INSERT INTO replies(session,task,stage,body,ready)
+          SELECT session,id,'failed',
+          CASE WHEN EXISTS(SELECT 1 FROM sdk_turn WHERE task=?1 AND dispatched=1)
+          THEN '模型调用结果未确认，未自动重试。请先核对服务商用量。'
+          ELSE '所选节点或模型不可用，未切换到其他节点。' END,?2 FROM tasks WHERE id=?1",
+            params![id, db::now()],
+        )?;
         crate::children::return_failed(&tx, owner, id)?;
     }
     tx.commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sdk_dispatch_reserved_once_and_never_downgraded() -> Result<()> {
+        db::Db::open_owned(
+            ":memory:",
+            &[
+                ("alice".into(), "admin".into()),
+                ("bob".into(), "user".into()),
+            ],
+        )?
+        .call(|c| {
+            let p = crate::Principal::from_verified(c, "bob")?;
+            let input = db::Input {
+                session: "Reviewer".into(),
+                request_id: "a".into(),
+                kind: "model".into(),
+                text: "fixture".into(),
+                hold_ms: 0,
+            };
+            let id = p.submit(c, input.clone())?.unwrap().task;
+            // Ordinary pending work must never turn into a metered request.
+            assert!(reserve(c, id, false)?);
+            assert!(!reserve(c, id, true)?);
+            c.execute("INSERT INTO sdk_turn(task) VALUES(?1)", [id])?;
+            assert!(!reserve(c, id, false)?);
+            assert!(reserve(c, id, true)?);
+            assert!(p.submit(c, input)?.unwrap().duplicate);
+            // The previous call's result is unknown. Do not reissue.
+            assert!(!reserve(c, id, true)?);
+            assert!(!reserve(c, id, false)?);
+            fail(c, "bob", id)?;
+            db::flush(c)?;
+            let rows = p.events(c, "Reviewer", 0)?;
+            let failure = rows.iter().find(|e| e.stage == "failed").unwrap();
+            assert!(failure.text.contains("未自动重试"));
+            assert!(db::next_model(c, "bob")?.is_none());
+            Ok(())
+        })
+        .await
+    }
+
+    #[test]
+    fn sdk_route_metadata_is_private_and_not_operator_supplied() {
+        let mut raw = json!({"node":"Mac", "model":"gpt", "port":50111});
+        let mut route: Route = serde_json::from_value(raw.clone()).unwrap();
+        assert!(!route.sdk);
+        route.sdk = true;
+        assert_eq!(json!(route), json!({"node":"Mac", "model":"gpt"}));
+        raw["sdk"] = json!(true);
+        assert!(serde_json::from_value::<Route>(raw).is_err());
+    }
 }

@@ -82,3 +82,5 @@ r3 基线的 Rust 共 29 项，其中 4 项是多用户真实进程测试，覆�
 在 Mac 上验证容器停止后的会话接续，见 [M11 实机验证](M11.md)。在仓库根目录运行 `bash run-m11.sh`。该步骤使用本机 Docker 和合成模型，单独记录实测结果。
 
 在 Mac 上用 `bash run-m12.sh --tailscale` 启动 [M12 手机与电脑接续演练](M12.md)。iPhone 打开 Tailscale，在 Safari 使用终端显示的私有 HTTPS 地址。无需 Termius。仅在 Mac 演练可用 `bash run-m12.sh`。两种方式均使用临时账号、合成会议记录和两个模拟模型。
+
+按 [M12 真实模型与节点验收](M12.md#真实模型与节点验收)，先在 Mac 上运行 `bash run-m12-live.sh --prepare` 安装依赖并离线检查。真实三轮接续需要本机 Docker、OpenAI 和 Meta Model API 账号，以及单独的计费确认。演练和离线测试不会发出付费请求。

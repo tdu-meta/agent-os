@@ -1,5 +1,6 @@
 """OpenAI Responses adapter. Replay items in memory only for this turn."""
 import json
+import os
 import re
 
 from . import Call, TurnError
@@ -20,6 +21,10 @@ def openai_model(model: str, key: str, *, transport=None):
         raise TurnError("missing_configuration")
 
     async def generate(prompt, allowed):
+        if os.environ.get("OPENAI_LOG"):
+            raise TurnError("disable_sdk_logging")
+        if os.environ.get("OPENAI_CUSTOM_HEADERS"):
+            raise TurnError("disable_custom_headers")
         try:
             import httpx2
             from openai import AsyncOpenAI

@@ -1,0 +1,33 @@
+Agent OS / CoS round 19
+Parent d18c6d3da25b3b04ee82074cf055b825d7a9eac2
+
+M12 rehearsal evidence is recorded in the private workbench. The operator
+reported dispatch on iPhone, closing the page before the answer, and resuming
+on Mac. The rehearsal recorded one handoff, consistent file and rule, two
+simulated models and a cancellation. The device used for cancellation and
+the Mac checkout SHA were not established. This is partial evidence only.
+
+Linux x86_64, Rust 1.90.0, Python 3.12. Isolated SQLite stores and synthetic
+accounts. All checks below passed without live model calls or provider keys.
+- bash verify.sh
+- (cd runtime/Agent-OS-Runtime && cargo fmt --check && cargo test --locked)
+  55 Rust tests, including bridge credential scoping and durable reservations.
+- bash verify-harness.sh (pinned SDK installed). Includes 12 M8 Python tests,
+  13 M12 Python tests and 4 M12 Node tests. No skipped cases.
+- bash -n run-m12-live.sh
+- bash run-m12-live.sh --prepare (fresh venv) and --check (existing venv),
+  13 M12 tests each. Interactive rejection of the metering prompt exited
+  before provider credentials, Tailscale setup or Docker build.
+
+The live-route regression starts the real Rust Host and Python bridge. Both
+provider adapters use SDK mock transports. A local function substitutes for
+the Docker worker. The test checks one return, duplicate submission, owner
+isolation, review.md, session rule, routing, both follow-ups, three calls
+and a late simulated answer followed by successful cancellation. Separate
+Docker CLI doubles check context modes, cleanup and single-use behavior.
+The UI regression uses simulated browsers. No live Docker image build, Mac
+or iPhone operation, Tailscale connection or metered model call in this run.
+
+Remaining: operator verification with actual Docker GPT, native Mac GPT and
+Mac Muse Spark in sequence, plus opening Reviewer and cancelling the local
+slow task from the phone. See M12.md. M12 is not accepted yet.

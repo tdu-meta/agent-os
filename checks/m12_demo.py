@@ -54,6 +54,21 @@ class Demo(Handler):
             pass  # A cancelled rehearsal may close a slow responder mid-reply.
 
 
+def seed(api, note):
+    task = api(0, 'messages', dict(session='main', kind='model',
+               request_id='exercise', text=START), 202)['task']
+    deadline = time.monotonic() + 8
+    after = 0
+    while True:
+        check(time.monotonic() < deadline, '生成示例超时')
+        rows = api(0, f'events?session=main&after={after}&wait_ms=1000')
+        if any(r['task'] == task and r['stage'] == 'answer'
+               and r['text'] == note for r in rows):
+            break
+        if rows:
+            after = rows[-1]['seq']
+
+
 @contextmanager
 def rehearsal(*, port=0, delay=7, phone_dns=None):
     accounts = [dict(user_id=uid, role=role, token=secrets.token_hex(32))
@@ -63,18 +78,7 @@ def rehearsal(*, port=0, delay=7, phone_dns=None):
         routes = [dict(node='local-demo', model=m, port=srv.server_port) for m in MODELS]
         with host(Path(folder), accounts, srv.server_port, 'sample', limit=25,
                   routes=routes, listen_port=port, phone_dns=phone_dns) as api:
-            task = api(0, 'messages', dict(session='main', kind='model',
-                       request_id='exercise', text=START), 202)['task']
-            deadline = time.monotonic() + 8
-            after = 0
-            while True:
-                check(time.monotonic() < deadline, '生成示例超时')
-                rows = api(0, f'events?session=main&after={after}&wait_ms=1000')
-                if any(r['task'] == task and r['stage'] == 'answer'
-                       and r['text'] == srv.note for r in rows):
-                    break
-                if rows:
-                    after = rows[-1]['seq']
+            seed(api, srv.note)
             api(0, 'placement', dict(session='main', node='local-demo', model=MODELS[0]))
             yield api, accounts[0]['token'], srv.note
 

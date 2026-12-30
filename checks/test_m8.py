@@ -67,7 +67,8 @@ class HarnessTests(unittest.IsolatedAsyncioTestCase):
 
     def test_cli_fails_closed(self):
         for provider, flags, reason in [
-            ('muse', [], 'muse_sdk_unconfigured'),
+            ('muse', [], 'metered_disabled'),
+            ('muse', ['--allow-metered'], 'unsupported_model'),
             ('openai', [], 'metered_disabled'),
             ('openai', ['--allow-metered'], 'missing_configuration'),
         ]:

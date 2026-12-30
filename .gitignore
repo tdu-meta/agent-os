@@ -20,6 +20,7 @@ credentials.json
 secrets/
 # Build and OS files
 target/
+.venv/
 __pycache__/
 *.py[cod]
 .DS_Store

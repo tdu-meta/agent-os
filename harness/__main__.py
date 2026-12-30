@@ -5,6 +5,7 @@ import os
 import sys
 
 from . import TurnError, run_turn
+from .muse_model import muse_model
 from .openai_model import openai_model
 
 
@@ -15,13 +16,16 @@ def main():
     parser.add_argument("--allow-metered", action="store_true")
     parser.add_argument("--allow-add", action="store_true")
     args = parser.parse_args()
-    if args.provider == "muse":
-        raise TurnError("muse_sdk_unconfigured")
     if not args.allow_metered:
         raise TurnError("metered_disabled")
     if os.environ.get("OPENAI_LOG"):
         raise TurnError("disable_sdk_logging")
-    provider = openai_model(args.model, os.environ.get("OPENAI_API_KEY", ""))
+    if os.environ.get("OPENAI_CUSTOM_HEADERS"):
+        raise TurnError("disable_custom_headers")
+    if args.provider == "muse":
+        provider = muse_model(args.model, os.environ.get("MODEL_API_KEY", ""))
+    else:
+        provider = openai_model(args.model, os.environ.get("OPENAI_API_KEY", ""))
     try:
         prompt = sys.stdin.buffer.read(16385).decode()
     except UnicodeDecodeError:

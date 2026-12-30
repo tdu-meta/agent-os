@@ -8,18 +8,23 @@ pub struct Local {
     pub(crate) port: u16,
     pub(crate) name: String,
     timeout: Duration,
+    pub(crate) sdk: Option<crate::model::Bridge>,
 }
 
 impl Local {
     pub fn load(accounts: Option<&crate::auth::Accounts>) -> Result<Option<Self>, &'static str> {
         const INVALID: &str =
             "Check AGENT_OS_MODEL_OWNER, AGENT_OS_MODEL_PORT and AGENT_OS_MODEL_NAME";
+        let sdk = crate::model::Bridge::parse(
+            env::var_os("AGENT_OS_SDK_PORT"),
+            env::var_os("AGENT_OS_SDK_TOKEN"),
+        )?;
         let keys = [
             "AGENT_OS_MODEL_OWNER",
             "AGENT_OS_MODEL_PORT",
             "AGENT_OS_MODEL_NAME",
         ];
-        if keys.iter().all(|k| env::var_os(k).is_none()) {
+        if sdk.is_none() && keys.iter().all(|k| env::var_os(k).is_none()) {
             return Ok(None);
         }
         let [Ok(owner), Ok(port), Ok(name)] = keys.map(env::var) else {
@@ -49,6 +54,7 @@ impl Local {
             port,
             name,
             timeout: Duration::from_secs(seconds),
+            sdk,
         }))
     }
 
@@ -69,12 +75,13 @@ impl Local {
                     continue;
                 }
                 Ok(Some(req)) => {
-                    let job = req.job;
-                    match if req.port == 0 {
+                    let result = if req.port == 0 {
                         Err(crate::model::Failure::Connection)
                     } else {
-                        crate::model::answer(req.port, &req.model, &req.prompt, self.timeout).await
-                    } {
+                        crate::model::answer(&req, self.sdk.as_ref(), self.timeout).await
+                    };
+                    let job = req.job;
+                    match result {
                         Ok(answer) => {
                             let owner = self.owner.clone();
                             if host
@@ -87,7 +94,8 @@ impl Local {
                                 delay = 1;
                                 continue;
                             }
-                            eprintln!("本地模型已响应，但写入失败，将重试");
+                            // An SDK request is durably marked before I/O. It cannot be reissued.
+                            eprintln!("模型已响应，但写入失败，将重新检查任务");
                         }
                         Err(_) if !req.legacy => {
                             let owner = self.owner.clone();
